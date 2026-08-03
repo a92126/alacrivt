@@ -1,7 +1,6 @@
 //! Unified error types for the KMS backend.
 
-use std::fmt;
-use std::io;
+use std::{fmt, io};
 
 /// Result type used throughout the crate.
 pub type Result<T> = std::result::Result<T, Error>;

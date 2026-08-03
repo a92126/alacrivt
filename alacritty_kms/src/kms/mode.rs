@@ -23,18 +23,10 @@ impl ModeInfo {
     pub(crate) fn from_drm(mode: &drm::control::Mode) -> Self {
         let (w, h) = mode.size();
         let refresh = mode.vrefresh();
-        let preferred = mode
-            .mode_type()
-            .contains(drm::control::ModeTypeFlags::PREFERRED);
+        let preferred = mode.mode_type().contains(drm::control::ModeTypeFlags::PREFERRED);
         let name = format!("{w}x{h}@{refresh}");
 
-        ModeInfo {
-            width: w,
-            height: h,
-            refresh_rate: refresh,
-            preferred,
-            name,
-        }
+        ModeInfo { width: w, height: h, refresh_rate: refresh, preferred, name }
     }
 }
 

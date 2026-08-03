@@ -3,14 +3,13 @@
 //! The page flip mechanism is the core of KMS-based rendering:
 //!
 //! 1. The application renders a frame into a GBM buffer (back buffer).
-//! 2. It calls `page_flip()` on the DRM device, requesting that the kernel
-//!    switch the CRTC to scan out from the new buffer at the next vertical
-//!    blank (VBlank).
+//! 2. It calls `page_flip()` on the DRM device, requesting that the kernel switch the CRTC to scan
+//!    out from the new buffer at the next vertical blank (VBlank).
 //! 3. The `page_flip` ioctl returns immediately (non-blocking).
-//! 4. When the hardware completes the flip at the VBlank interrupt, the kernel
-//!    writes a `drm_event_vblank` struct into the device fd's read buffer.
-//! 5. The application reads the event via `receive_events()` and can now
-//!    safely render the next frame into the old front buffer.
+//! 4. When the hardware completes the flip at the VBlank interrupt, the kernel writes a
+//!    `drm_event_vblank` struct into the device fd's read buffer.
+//! 5. The application reads the event via `receive_events()` and can now safely render the next
+//!    frame into the old front buffer.
 //!
 //! This ensures tear-free rendering synchronized to the display's refresh
 //! rate, with zero CPU usage between frames (the thread sleeps on `epoll`).
@@ -76,16 +75,13 @@ pub struct PageFlipFlags {
 
 impl Default for PageFlipFlags {
     fn default() -> Self {
-        PageFlipFlags {
-            request_event: true,
-            async_flip: false,
-        }
+        PageFlipFlags { request_event: true, async_flip: false }
     }
 }
 
 impl PageFlipFlags {
     /// Convert to `drm-rs` `PageFlipFlags`.
-    fn to_drm(&self) -> drm::control::PageFlipFlags {
+    fn to_drm(self) -> drm::control::PageFlipFlags {
         let mut flags = drm::control::PageFlipFlags::empty();
         if self.request_event {
             flags |= drm::control::PageFlipFlags::EVENT;
@@ -123,7 +119,7 @@ pub fn request_page_flip(
             .ok_or_else(|| crate::Error::InvalidState("invalid framebuffer handle".into()))?,
     );
 
-    device.inner().page_flip(crtc_handle, fb_handle, flags.to_drm(), None)?;
+    device.inner()?.page_flip(crtc_handle, fb_handle, flags.to_drm(), None)?;
 
     Ok(())
 }
@@ -132,8 +128,13 @@ pub fn request_page_flip(
 ///
 /// Returns an empty vec if no events are pending (the fd is not readable).
 pub fn receive_events(device: &DrmDevice) -> Vec<DrmEvent> {
-    match device.inner().receive_events() {
-        Ok(events) => events.filter_map(|e| DrmEvent::from_drm(&e)).collect(),
+    let card = match device.inner() {
+        Ok(card) => card,
+        Err(_) => return Vec::new(),
+    };
+
+    match card.receive_events() {
+        Ok(events) => events.filter_map(|e| DrmEvent::from_drm(&e)).collect::<Vec<DrmEvent>>(),
         Err(_) => Vec::new(),
     }
 }
@@ -151,10 +152,7 @@ mod tests {
 
     #[test]
     fn page_flip_flags_to_drm_with_event() {
-        let flags = PageFlipFlags {
-            request_event: true,
-            async_flip: false,
-        };
+        let flags = PageFlipFlags { request_event: true, async_flip: false };
         let drm_flags = flags.to_drm();
         assert!(drm_flags.contains(drm::control::PageFlipFlags::EVENT));
         assert!(!drm_flags.contains(drm::control::PageFlipFlags::ASYNC));
@@ -162,10 +160,7 @@ mod tests {
 
     #[test]
     fn page_flip_flags_to_drm_with_async() {
-        let flags = PageFlipFlags {
-            request_event: false,
-            async_flip: true,
-        };
+        let flags = PageFlipFlags { request_event: false, async_flip: true };
         let drm_flags = flags.to_drm();
         assert!(!drm_flags.contains(drm::control::PageFlipFlags::EVENT));
         assert!(drm_flags.contains(drm::control::PageFlipFlags::ASYNC));

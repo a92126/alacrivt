@@ -7,9 +7,6 @@
 
 use crate::error::{Error, Result};
 
-// Bring the drm control device trait into scope for add_framebuffer/destroy_framebuffer.
-use drm::control::Device as _;
-
 /// Lightweight, owned framebuffer information.
 ///
 /// Used as a plain-data handle in abstract traits so that mock
@@ -52,9 +49,7 @@ impl DrmFramebuffer {
     where
         D: drm::control::Device,
     {
-        let handle = device
-            .add_framebuffer(buffer, depth, bpp)
-            .map_err(Error::from)?;
+        let handle = device.add_framebuffer(buffer, depth, bpp).map_err(Error::from)?;
         Ok(DrmFramebuffer { handle, destroyed: false })
     }
 
@@ -65,11 +60,7 @@ impl DrmFramebuffer {
 
     /// Returns framebuffer info suitable for trait-based APIs.
     pub fn info(&self, width: u32, height: u32) -> FramebufferInfo {
-        FramebufferInfo {
-            handle: self.handle.into(),
-            width,
-            height,
-        }
+        FramebufferInfo { handle: self.handle.into(), width, height }
     }
 
     /// Destroy the framebuffer on the DRM device.
@@ -95,7 +86,9 @@ impl Drop for DrmFramebuffer {
         // leaks. This is a known limitation of the DRM API: destroying a
         // framebuffer requires the device fd. We log a warning.
         if !self.destroyed {
-            log::warn!("DrmFramebuffer dropped without explicit destroy; framebuffer handle leaked");
+            log::warn!(
+                "DrmFramebuffer dropped without explicit destroy; framebuffer handle leaked"
+            );
         }
     }
 }

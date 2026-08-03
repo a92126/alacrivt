@@ -47,7 +47,7 @@ impl ConnectorInfo {
     pub(crate) fn from_drm(info: &drm::control::connector::Info) -> Self {
         let interface = info.interface().as_str().to_string();
         let connected = info.state() == DrmConnectorState::Connected;
-        let modes = info.modes().iter().map(|m| ModeInfo::from_drm(m)).collect();
+        let modes = info.modes().iter().map(ModeInfo::from_drm).collect();
 
         ConnectorInfo {
             handle: info.handle().into(),
@@ -68,10 +68,7 @@ impl ConnectorInfo {
             return None;
         }
         // Prefer the first mode marked as preferred; fall back to modes[0].
-        self.modes
-            .iter()
-            .find(|m| m.preferred)
-            .or_else(|| self.modes.first())
+        self.modes.iter().find(|m| m.preferred).or_else(|| self.modes.first())
     }
 }
 
@@ -87,10 +84,7 @@ pub struct CrtcInfo {
 impl CrtcInfo {
     /// Convert from a `drm-rs` CRTC handle.
     pub(crate) fn from_handle(handle: drm::control::crtc::Handle) -> Self {
-        CrtcInfo {
-            handle: handle.into(),
-            possible_encoders_mask: 0,
-        }
+        CrtcInfo { handle: handle.into(), possible_encoders_mask: 0 }
     }
 }
 
@@ -155,11 +149,7 @@ mod tests {
 
     #[test]
     fn preferred_mode_prefers_flagged_mode() {
-        let modes = vec![
-            mock_mode(false),
-            mock_mode(true),
-            mock_mode(false),
-        ];
+        let modes = vec![mock_mode(false), mock_mode(true), mock_mode(false)];
         let connector = mock_connector(1, true, modes);
         let preferred = connector.preferred_mode().unwrap();
         assert!(preferred.preferred);
@@ -182,10 +172,10 @@ mod tests {
 
     #[test]
     fn select_crtc_returns_first() {
-        let crtcs = vec![
-            CrtcInfo { handle: 10, possible_encoders_mask: 0xFF },
-            CrtcInfo { handle: 20, possible_encoders_mask: 0xFF },
-        ];
+        let crtcs = vec![CrtcInfo { handle: 10, possible_encoders_mask: 0xFF }, CrtcInfo {
+            handle: 20,
+            possible_encoders_mask: 0xFF,
+        }];
         let selected = select_crtc(&crtcs).unwrap();
         assert_eq!(selected.handle, 10);
     }

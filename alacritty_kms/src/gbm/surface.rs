@@ -17,6 +17,7 @@
 use crate::error::{Error, Result};
 use crate::kms::framebuffer::FramebufferInfo;
 use crate::traits::GbmSurfaceOps;
+use drm::buffer::Buffer as DrmBuffer;
 use gbm::AsRaw;
 
 /// Wrapper around a `gbm::Surface` for double-buffered rendering.
@@ -39,11 +40,7 @@ unsafe impl Sync for GbmSurface {}
 impl GbmSurface {
     /// Create a new GBM surface wrapper.
     pub(crate) fn new(surface: gbm::Surface<()>, width: u32, height: u32) -> Result<Self> {
-        Ok(GbmSurface {
-            surface: Some(surface),
-            width,
-            height,
-        })
+        Ok(GbmSurface { surface: Some(surface), width, height })
     }
 
     /// Returns the raw pointer to the underlying `gbm_surface`.
@@ -63,6 +60,7 @@ impl GbmSurface {
     }
 
     /// Returns a reference to the inner `gbm::Surface`, if available.
+    #[allow(dead_code)]
     pub(crate) fn inner(&self) -> Option<&gbm::Surface<()>> {
         self.surface.as_ref()
     }
@@ -75,15 +73,16 @@ impl GbmSurface {
     /// # Safety
     /// Must be called exactly once per swap.
     pub unsafe fn lock_front_buffer_raw(&self) -> Result<gbm::BufferObject<()>> {
-        let surface = self.surface.as_ref().ok_or_else(|| {
-            Error::InvalidState("GBM surface not initialized".into())
-        })?;
+        let surface = self
+            .surface
+            .as_ref()
+            .ok_or_else(|| Error::InvalidState("GBM surface not initialized".into()))?;
 
         // SAFETY: caller guarantees this is called once per swap.
         unsafe {
-            surface.lock_front_buffer().map_err(|_| {
-                Error::InvalidState("Failed to lock front buffer".into())
-            })
+            surface
+                .lock_front_buffer()
+                .map_err(|_| Error::InvalidState("Failed to lock front buffer".into()))
         }
     }
 }
@@ -97,26 +96,26 @@ impl GbmSurfaceOps for GbmSurface {
     }
 
     fn has_free_buffers(&self) -> bool {
-        self.surface
-            .as_ref()
-            .map(|s| s.has_free_buffers())
-            .unwrap_or(false)
+        self.surface.as_ref().map(|s| s.has_free_buffers()).unwrap_or(false)
     }
 
     unsafe fn lock_front_buffer(&self) -> Result<FramebufferInfo> {
-        let surface = self.surface.as_ref().ok_or_else(|| {
-            Error::InvalidState("GBM surface not initialized".into())
-        })?;
+        let surface = self
+            .surface
+            .as_ref()
+            .ok_or_else(|| Error::InvalidState("GBM surface not initialized".into()))?;
 
         // SAFETY: caller guarantees this is called once per swap.
         let buffer = unsafe {
-            surface.lock_front_buffer().map_err(|_| {
-                Error::InvalidState("Failed to lock front buffer".into())
-            })?
+            surface
+                .lock_front_buffer()
+                .map_err(|_| Error::InvalidState("Failed to lock front buffer".into()))?
         };
 
-        let handle: u32 = buffer.handle().into();
-        let (w, h) = buffer.size();
+        // Use the `drm::buffer::Buffer` trait to access the buffer handle,
+        // since the inherent gbm `handle()` returns an opaque union.
+        let handle: u32 = DrmBuffer::handle(&buffer).into();
+        let (w, h) = DrmBuffer::size(&buffer);
 
         Ok(FramebufferInfo { handle, width: w, height: h })
     }

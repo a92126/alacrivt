@@ -6,10 +6,10 @@
 //!
 //! ## Lifecycle
 //!
-//! 1. [`DrmDevice::open`] — Opens `/dev/dri/cardN` and optionally acquires
-//!    DRM master privileges (requires root or libseat).
-//! 2. [`DrmDevice::enumerate_connectors`] / [`DrmDevice::enumerate_crtcs`] —
-//!    Enumerates display resources.
+//! 1. [`DrmDevice::open`] — Opens `/dev/dri/cardN` and optionally acquires DRM master privileges
+//!    (requires root or libseat).
+//! 2. [`DrmDevice::enumerate_connectors`] / [`DrmDevice::enumerate_crtcs`] — Enumerates display
+//!    resources.
 //! 3. [`DrmDevice::set_mode`] (via trait) — Binds a connector to a CRTC.
 //! 4. [`DrmDevice::page_flip`] (via trait) — Submits frame flips.
 //! 5. [`DrmDevice::receive_events`] (via trait) — Reads flip completion events.
@@ -30,7 +30,7 @@ use drm::control::Device as DrmControlDevice;
 ///
 /// This struct owns the file descriptor and implements the `drm::Device` and
 /// `drm::control::Device` traits via delegation to the inner `Card`.
-struct Card(OwnedFd);
+pub(crate) struct Card(OwnedFd);
 
 impl AsFd for Card {
     fn as_fd(&self) -> std::os::unix::io::BorrowedFd<'_> {
@@ -54,10 +54,7 @@ pub struct DrmDeviceConfig {
 
 impl Default for DrmDeviceConfig {
     fn default() -> Self {
-        DrmDeviceConfig {
-            path: "/dev/dri/card0".into(),
-            acquire_master: true,
-        }
+        DrmDeviceConfig { path: "/dev/dri/card0".into(), acquire_master: true }
     }
 }
 
@@ -75,28 +72,17 @@ pub struct DrmDevice {
 impl DrmDevice {
     /// Open a DRM device with the given configuration.
     pub fn open(config: &DrmDeviceConfig) -> Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&config.path)
-            .map_err(|e| {
-                log::error!("Failed to open DRM device {}: {e}", config.path);
-                Error::DeviceOpen(config.path.clone())
-            })?;
+        let file = OpenOptions::new().read(true).write(true).open(&config.path).map_err(|e| {
+            log::error!("Failed to open DRM device {}: {e}", config.path);
+            Error::DeviceOpen(config.path.clone())
+        })?;
 
         let owned_fd: OwnedFd = file.into();
         let card = Card(owned_fd);
 
-        log::info!(
-            "Opened DRM device: {} (fd={})",
-            config.path,
-            card.as_fd().as_raw_fd()
-        );
+        log::info!("Opened DRM device: {} (fd={})", config.path, card.as_fd().as_raw_fd());
 
-        let mut device = DrmDevice {
-            card: Some(card),
-            is_master: false,
-        };
+        let mut device = DrmDevice { card: Some(card), is_master: false };
 
         if config.acquire_master {
             device.acquire_master_mut()?;
@@ -107,9 +93,8 @@ impl DrmDevice {
 
     /// Acquire DRM master privileges (mutable version for internal use).
     fn acquire_master_mut(&mut self) -> Result<()> {
-        let card = self.card.as_ref().ok_or_else(|| {
-            Error::InvalidState("DRM device not open".into())
-        })?;
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         card.acquire_master_lock().map_err(|e| {
             log::error!("Failed to acquire DRM master: {e}");
             Error::MasterAcquireFailed
@@ -131,9 +116,8 @@ impl DrmDevice {
 
     /// Enumerate all connectors on the device and return their info.
     pub fn enumerate_connectors(&self) -> Result<Vec<ConnectorInfo>> {
-        let card = self.card.as_ref().ok_or_else(|| {
-            Error::InvalidState("DRM device not open".into())
-        })?;
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         let resources = card.resource_handles().map_err(Error::from)?;
 
         let mut connectors = Vec::with_capacity(resources.connectors().len());
@@ -147,16 +131,11 @@ impl DrmDevice {
 
     /// Enumerate all CRTCs on the device and return their info.
     pub fn enumerate_crtcs(&self) -> Result<Vec<CrtcInfo>> {
-        let card = self.card.as_ref().ok_or_else(|| {
-            Error::InvalidState("DRM device not open".into())
-        })?;
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         let resources = card.resource_handles().map_err(Error::from)?;
 
-        let crtcs = resources
-            .crtcs()
-            .iter()
-            .map(|&handle| CrtcInfo::from_handle(handle))
-            .collect();
+        let crtcs = resources.crtcs().iter().map(|&handle| CrtcInfo::from_handle(handle)).collect();
 
         Ok(crtcs)
     }
@@ -169,27 +148,22 @@ impl DrmDevice {
 
 impl DrmDeviceOps for DrmDevice {
     fn open(&mut self, path: &str) -> Result<()> {
-        let config = DrmDeviceConfig {
-            path: path.into(),
-            acquire_master: true,
-        };
+        let config = DrmDeviceConfig { path: path.into(), acquire_master: true };
         let new_device = DrmDevice::open(&config)?;
         *self = new_device;
         Ok(())
     }
 
     fn acquire_master(&self) -> Result<()> {
-        let card = self.card.as_ref().ok_or_else(|| {
-            Error::InvalidState("DRM device not open".into())
-        })?;
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         card.acquire_master_lock().map_err(|_| Error::MasterAcquireFailed)?;
         Ok(())
     }
 
     fn release_master(&self) -> Result<()> {
-        let card = self.card.as_ref().ok_or_else(|| {
-            Error::InvalidState("DRM device not open".into())
-        })?;
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         card.release_master_lock().map_err(Error::from)?;
         Ok(())
     }
@@ -209,9 +183,8 @@ impl DrmDeviceOps for DrmDevice {
         mode: ModeInfo,
         framebuffer: FramebufferInfo,
     ) -> Result<()> {
-        let card = self.card.as_ref().ok_or_else(|| {
-            Error::InvalidState("DRM device not open".into())
-        })?;
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
 
         let crtc_handle = drm::control::crtc::Handle::from(
             drm::control::RawResourceHandle::new(crtc.handle)
@@ -232,7 +205,7 @@ impl DrmDeviceOps for DrmDevice {
                 w == mode.width && h == mode.height && m.vrefresh() == mode.refresh_rate
             })
             .copied()
-            .ok_or_else(|| Error::NoModeAvailable)?;
+            .ok_or(Error::NoModeAvailable)?;
 
         let fb_handle = drm::control::framebuffer::Handle::from(
             drm::control::RawResourceHandle::new(framebuffer.handle)
@@ -258,9 +231,8 @@ impl DrmDeviceOps for DrmDevice {
         framebuffer: FramebufferInfo,
         non_blocking: bool,
     ) -> Result<()> {
-        let card = self.card.as_ref().ok_or_else(|| {
-            Error::InvalidState("DRM device not open".into())
-        })?;
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
 
         let crtc_handle = drm::control::crtc::Handle::from(
             drm::control::RawResourceHandle::new(crtc.handle)
@@ -276,8 +248,7 @@ impl DrmDeviceOps for DrmDevice {
             flags |= drm::control::PageFlipFlags::ASYNC;
         }
 
-        card.page_flip(crtc_handle, fb_handle, flags, None)
-            .map_err(Error::from)?;
+        card.page_flip(crtc_handle, fb_handle, flags, None).map_err(Error::from)?;
 
         Ok(())
     }

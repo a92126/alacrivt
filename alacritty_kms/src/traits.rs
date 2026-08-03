@@ -7,7 +7,7 @@
 //! validated headlessly.
 
 use crate::error::Result;
-use crate::kms::{ConnectorInfo, CrtcInfo, ModeInfo, FramebufferInfo, DrmEvent};
+use crate::kms::{ConnectorInfo, CrtcInfo, DrmEvent, FramebufferInfo, ModeInfo};
 
 /// Iterator yielding connector information.
 pub trait ConnectorIter: Iterator<Item = ConnectorInfo> {}

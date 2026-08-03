@@ -40,9 +40,7 @@ impl GbmDevice {
             device.as_fd().as_raw_fd()
         );
 
-        Ok(GbmDevice {
-            device: Some(device),
-        })
+        Ok(GbmDevice { device: Some(device) })
     }
 
     /// Returns the raw pointer to the underlying `gbm_device` struct.
@@ -64,6 +62,7 @@ impl GbmDevice {
     }
 
     /// Returns a reference to the inner `gbm::Device`, if available.
+    #[allow(dead_code)]
     pub(crate) fn inner(&self) -> Option<&gbm::Device<OwnedFd>> {
         self.device.as_ref()
     }
@@ -77,9 +76,10 @@ impl GbmDevice {
     /// * `width` - Surface width in pixels.
     /// * `height` - Surface height in pixels.
     pub fn create_surface(&self, width: u32, height: u32) -> Result<super::GbmSurface> {
-        let device = self.device.as_ref().ok_or_else(|| {
-            Error::InvalidState("GBM device not initialized".into())
-        })?;
+        let device = self
+            .device
+            .as_ref()
+            .ok_or_else(|| Error::InvalidState("GBM device not initialized".into()))?;
 
         let surface = device
             .create_surface::<()>(
@@ -109,8 +109,6 @@ impl Drop for GbmDevice {
 
 impl std::fmt::Debug for GbmDevice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GbmDevice")
-            .field("fd", &self.raw_fd())
-            .finish()
+        f.debug_struct("GbmDevice").field("fd", &self.raw_fd()).finish()
     }
 }

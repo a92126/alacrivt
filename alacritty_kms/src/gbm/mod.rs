@@ -11,8 +11,8 @@
 //! 2. Create a [`GbmSurface`] with the display's resolution.
 //! 3. Pass the GBM device pointer to EGL (`eglGetPlatformDisplay`).
 //! 4. Pass the GBM surface pointer to EGL (`eglCreatePlatformWindowSurface`).
-//! 5. After rendering and `eglSwapBuffers`, lock the front buffer and create
-//!    a DRM framebuffer from it for page flip.
+//! 5. After rendering and `eglSwapBuffers`, lock the front buffer and create a DRM framebuffer from
+//!    it for page flip.
 
 pub mod device;
 pub mod surface;
