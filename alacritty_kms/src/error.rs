@@ -1,0 +1,74 @@
+//! Unified error types for the KMS backend.
+
+use std::fmt;
+use std::io;
+
+/// Result type used throughout the crate.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Errors that can occur during DRM/KMS/GBM operations.
+#[derive(Debug)]
+pub enum Error {
+    /// I/O error from DRM/GBM device operations.
+    Io(io::Error),
+
+    /// No connected display was found on the DRM device.
+    NoConnectedConnector,
+
+    /// No CRTC is available for the chosen connector.
+    NoAvailableCrtc,
+
+    /// No display mode was available for the connector.
+    NoModeAvailable,
+
+    /// The DRM device could not be opened at the given path.
+    DeviceOpen(String),
+
+    /// DRM Master privileges could not be acquired.
+    /// Requires CAP_SYS_ADMIN (root) or a session manager (libseat/logind).
+    MasterAcquireFailed,
+
+    /// GBM device or surface creation failed.
+    GbmInitFailed(String),
+
+    /// An operation was attempted on an uninitialized or already-destroyed resource.
+    InvalidState(String),
+
+    /// A page flip request was submitted while another flip is still pending.
+    FlipPending,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io(err) => write!(f, "I/O error: {err}"),
+            Error::NoConnectedConnector => {
+                write!(f, "No connected display connector found")
+            },
+            Error::NoAvailableCrtc => write!(f, "No available CRTC for the selected connector"),
+            Error::NoModeAvailable => write!(f, "No display mode available for the connector"),
+            Error::DeviceOpen(path) => write!(f, "Failed to open DRM device at {path}"),
+            Error::MasterAcquireFailed => write!(f, "Failed to acquire DRM master privileges"),
+            Error::GbmInitFailed(msg) => write!(f, "GBM initialization failed: {msg}"),
+            Error::InvalidState(msg) => write!(f, "Invalid device state: {msg}"),
+            Error::FlipPending => {
+                write!(f, "A page flip is already pending for this CRTC")
+            },
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(err: io::Error) -> Self {
+        Error::Io(err)
+    }
+}

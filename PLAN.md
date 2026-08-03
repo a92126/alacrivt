@@ -1,0 +1,452 @@
+## 产品概述
+
+将 alacritty 终端模拟器改造为可在 Linux 纯虚拟终端（VT）下通过 DRM/KMS 直接渲染运行，脱离 X11/Wayland 图形环境依赖。最终交付一个可用的 DRM 环境 alacritty 制品。
+
+## 核心特性
+
+- 通过 fork winit 新增 `linux_kms` 后端，实现 DRM/KMS + GBM + EGL 图形上下文
+- 通过 libinput + xkbcommon 实现无 X11/Wayland 的原生输入处理
+- 利用 glutin 0.32 的 rwh 0.6 路径，使现有 EGL 后端直接接收 GBM 指针，避免 patch glutin
+- 所有自动化测试均以 headless 方式运行（软件渲染 + 逻辑抽象 mock）
+- 分多个里程碑逐步交付，每个里程碑包含 headless 自动化测试 + 人工确认
+- 第一阶段使用 root 权限直接打开 `/dev/dri/card0`，后续里程碑引入 libseat 实现 rootless
+
+## 里程碑结构
+
+- M1: KMS 显示设备抽象层（DRM 设备操作 + GBM buffer 管理，纯逻辑层）
+- M2: EGL 图形上下文桥接（GBM surface → glutin EGL 连通）
+- M3: 输入子系统（libinput + xkbcommon 事件转码）
+- M4: winit KMS 后端集成（fork winit，实现 EventLoop/Window trait）
+- M5: alacritty 适配与条件编译（Cargo.toml feature + 平台检测）
+- M6: 系统集成与端到端验证（VT 环境全链路测试 + rootless）
+
+
+## 技术栈
+
+### 核心依赖
+- **Rust 1.85+** (edition 2024)，与现有项目一致
+- **winit 0.30.9**：fork 后新增 `linux_kms` 后端，通过 `[patch.crates-io]` 注入
+- **glutin 0.32.2**：不修改，利用其 EGL 后端 + rwh 0.6 直接接收 GBM 指针
+- **drm-rs (drm = "0.12")**：DRM/KMS 子系统交互（设备打开、connector/CRTC、page flip）
+- **gbm-rs (gbm = "0.15")**：GPU 显存 buffer 分配，桥接 DRM 与 EGL
+- **khronos-egl (6.0)**：在 GBM surface 上建立 OpenGL ES 上下文
+- **input (0.9)** + **udev (0.9)**：libinput 绑定，原生输入设备事件捕获
+- **xkbcommon (0.7)**：扫描码 → 字符/Keysym 转码（无 X11 依赖）
+- **libseat-sys**：M6 阶段引入，实现 rootless（通过 logind 借 DRM fd）
+- **tokio (1.0)**：单线程 current_thread runtime + AsyncFd 驱动事件循环
+
+### 关键技术决策
+
+**1. 不 patch glutin 的原理依据**
+`alacritty/src/renderer/platform.rs` 中 `create_gl_display()` 完全基于 `RawDisplayHandle` 创建 glutin `Display`。当 `RawDisplayHandle` 为 GBM device 指针时，glutin 0.32 的 EGL 路径（`DisplayApiPreference::Egl`）会调用 `eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, ...)`。同理 `create_gl_surface()` 通过 `RawWindowHandle` 调用 `eglCreatePlatformWindowSurface`，当 `RawWindowHandle` 携带 GBM surface 指针时可直接工作。只要 fork 的 winit 后端正确返回这些 handle，glutin 无需修改。
+
+**2. headless 测试策略**
+当前环境无 TTY→KMS 硬件，采用三层策略：
+- **逻辑层测试**：将 DRM/GBM/EGL 操作抽象为 trait，在测试中用 mock 实现验证控制流
+- **软件渲染测试**：使用 Mesa 的 llvmpipe 软件渲染器 + `kmsdummy` 或 `vkms` 内核模块创建虚拟 DRM 设备
+- **编译验证测试**：CI 中 `cargo check --features drm` 确保条件编译正确性
+
+**3. winit 后端隔离策略**
+在 fork 的 winit 中，通过 `cfg(feature = "kms")` 条件编译隔离 KMS 后端代码。alacritty 侧通过新增 `drm` feature 启用，与现有 `x11`/`wayland` feature 互斥。编译时通过 `compile_error!` 保证至少一个后端被启用。
+
+## 架构设计
+
+### 系统架构图
+
+```mermaid
+graph TB
+    subgraph "Alacritty 应用层"
+        A[main.rs EventLoop]
+        B[event.rs Processor]
+        C[display/mod.rs Display]
+        D[renderer/mod.rs Renderer]
+        E[input/keyboard.rs]
+    end
+
+    subgraph "winit fork (patched)"
+        F[platform_impl/linux_kms/]
+        F1[EventLoop - mio/epoll]
+        F2[Window - GBM surface wrapper]
+        F3[DisplayHandle - GbmDevice ptr]
+        F4[WindowHandle - GbmSurface ptr]
+    end
+
+    subgraph "glutin 0.32 (不修改)"
+        G[platform.rs create_gl_display]
+        H[platform.rs create_gl_surface]
+        I[EGL Context]
+    end
+
+    subgraph "DRM 子系统"
+        J[kms module - Device/Connector/CRTC]
+        K[gbm module - Buffer/Surface]
+        L[input module - Libinput/Seat]
+        M[xkb module - Keymap/State]
+    end
+
+    A --> F
+    B --> F1
+    C --> F2
+    D --> G
+    G --> F3
+    H --> F4
+    F3 --> J
+    F4 --> K
+    F1 --> L
+    F1 --> M
+    E --> B
+```
+
+### 数据流
+
+1. **渲染流**：alacritty Renderer → OpenGL 指令 → glutin Surface (EGL) → GBM Buffer → DRM Page Flip → 屏幕
+2. **输入流**：libinput fd (epoll) → winit EventLoop → KeyboardEvent → xkbcommon 转码 → winit::KeyEvent → alacritty input/keyboard.rs
+3. **帧同步流**：DRM Page Flip 完成 → 内核写入 fd 缓冲区 → epoll 唤醒 → 触发下一帧渲染
+
+### 模块划分
+
+所有 KMS 相关的新代码放在独立 crate `alacritty_kms` 中（workspace 新成员），避免污染 alacritty 主 crate。该 crate 提供：
+- `kms::display` — DRM 设备/connector/CRTC 抽象 + trait
+- `kms::buffer` — GBM buffer/surface 管理 + trait
+- `kms::context` — EGL 上下文创建（封装 khronos-egl）
+- `kms::input` — libinput 事件循环 + seat 管理
+- `kms::xkb` — xkbcommon 状态机封装
+- `kms::event_loop` — 基于 mio 的单线程事件循环（DRM fd + libinput fd）
+
+## 目录结构
+
+### 新增 crate: alacritty_kms
+
+```
+/workspace/
+├── alacritty_kms/                    # [NEW] KMS 后端独立 crate
+│   ├── Cargo.toml                    # [NEW] crate 清单，声明 drm/gbm/input/xkbcommon/libseat 依赖
+│   ├── src/
+│   │   ├── lib.rs                    # [NEW] crate 入口，re-export 公共 API
+│   │   ├── kms/
+│   │   │   ├── mod.rs                # [NEW] KMS 模块入口
+│   │   │   ├── device.rs             # [NEW] DRM 设备封装：打开 /dev/dri/cardN，获取 resource/connector/crtc
+│   │   │   ├── connector.rs          # [NEW] Connector 枚举与状态查询
+│   │   │   ├── crtc.rs               # [NEW] CRTC 控制与 mode setting
+│   │   │   ├── framebuffer.rs        # [NEW] DRM framebuffer 创建与管理
+│   │   │   ├── page_flip.rs          # [NEW] Page Flip 请求与 VBlank 事件处理
+│   │   │   └── mode.rs               # [NEW] 显示模式（分辨率/刷新率）抽象
+│   │   ├── gbm/
+│   │   │   ├── mod.rs                # [NEW] GBM 模块入口
+│   │   │   ├── device.rs             # [NEW] GBM Device 封装，从 DRM fd 创建
+│   │   │   └── surface.rs            # [NEW] GBM Surface 封装，分配 scanout buffer
+│   │   ├── egl/
+│   │   │   ├── mod.rs                # [NEW] EGL 模块入口
+│   │   │   ├── context.rs            # [NEW] EGL Context 创建：eglCreateContext + GLES2
+│   │   │   ├── surface.rs            # [NEW] EGL Surface 创建：eglCreatePlatformWindowSurface(gbm_surface)
+│   │   │   └── display.rs            # [NEW] EGL Display 创建：eglGetPlatformDisplay(gbm_device)
+│   │   ├── input/
+│   │   │   ├── mod.rs                # [NEW] 输入模块入口
+│   │   │   ├── libinput.rs           # [NEW] libinput 上下文：udev_assign_seat + 事件分发
+│   │   │   ├── seat.rs               # [NEW] Seat 抽象：设备聚合与状态管理
+│   │   │   └── pointer.rs            # [NEW] 虚拟鼠标指针（KMS 无系统鼠标）
+│   │   ├── xkb/
+│   │   │   ├── mod.rs                # [NEW] xkb 模块入口
+│   │   │   ├── keymap.rs             # [NEW] Keymap 加载（pc105/us 布局）
+│   │   │   └── state.rs              # [NEW] State 状态机：update_key + key_get_utf8/keysym
+│   │   ├── event_loop.rs             # [NEW] 基于 mio 的事件循环：DRM fd + libinput fd 多路复用
+│   │   ├── traits.rs                 # [NEW] 抽象 trait 定义（DrmDevice/GbmSurface/EglContext），用于 mock 测试
+│   │   └── error.rs                  # [NEW] 统一错误类型
+│   └── tests/                        # [NEW] 集成测试
+│       ├── kms_device_test.rs        # [NEW] KMS 设备逻辑测试（mock trait）
+│       ├── gbm_surface_test.rs       # [NEW] GBM surface 逻辑测试
+│       ├── egl_context_test.rs       # [NEW] EGL context 创建测试（llvmpipe）
+│       ├── input_test.rs             # [NEW] 输入事件转码测试
+│       ├── xkb_test.rs               # [NEW] xkbcommon 转码测试
+│       └── event_loop_test.rs        # [NEW] 事件循环多路复用测试
+```
+
+### 修改: winit fork
+
+```
+/workspace/forks/
+└── winit/                            # [NEW] winit 0.30.9 fork
+    ├── Cargo.toml                    # [MODIFY] 新增 kms feature + drm/gbm/input/xkbcommon 依赖
+    └── src/
+        └── platform_impl/
+            └── linux_kms/            # [NEW] KMS 后端实现
+                ├── mod.rs            # [NEW] 后端入口，条件编译注册
+                ├── event_loop.rs     # [NEW] EventLoop 实现：mio 驱动 DRM + libinput fd
+                ├── window.rs          # [NEW] Window 实现：全屏 GBM surface，返回 rwh handle
+                ├── monitor.rs        # [NEW] MonitorHandle 实现：DRM connector 信息
+                ├── keyboard.rs       # [NEW] 键盘事件：libinput → xkb → winit KeyEvent
+                ├── pointer.rs        # [NEW] 指针事件：libinput → 虚拟坐标 → winit MouseEvent
+                └── raw_handle.rs     # [NEW] RawDisplayHandle/RawWindowHandle：返回 GBM 指针
+```
+
+### 修改: alacritty 主项目
+
+```
+/workspace/
+├── Cargo.toml                        # [MODIFY] workspace members 添加 alacritty_kms + forks/winit patch
+├── alacritty/
+│   ├── Cargo.toml                    # [MODIFY] 新增 drm feature，声明 alacritty_kms 依赖
+│   └── src/
+│       ├── main.rs                   # [MODIFY] 放行 drm feature 的 compile_error，添加平台检测日志
+│       ├── display/
+│       │   ├── window.rs             # [MODIFY] get_platform_window 增加 drm 分支
+│       │   └── mod.rs                # [MODIFY] Display::new 适配 KMS（swap_buffers → page_flip）
+│       ├── renderer/
+│       │   └── platform.rs           # [MODIFY] create_gl_display 增加 GBM display handle 分支
+│       └── event.rs                  # [MODIFY] Processor 平台检测适配
+```
+
+## 实施方案
+
+### 里程碑 M1: KMS 显示设备抽象层
+
+**目标**：封装 DRM 设备操作和 GBM buffer 管理，提供可测试的抽象 trait。
+
+**技术要点**：
+- `kms::device` 封装 `/dev/dri/cardN` 的打开、DRM Master 获取、resource 枚举
+- `kms::connector` 遍历连接器，找到 `State::Connected` 的显示器
+- `kms::crtc` 绑定 connector → crtc → mode
+- `kms::framebuffer` 从 GBM buffer 创建 DRM framebuffer
+- `gbm::device` 从 DRM fd 创建 GBM device
+- `gbm::surface` 分配 scanout-capable surface
+- `traits.rs` 定义 `DrmDeviceOps`/`GbmSurfaceOps` trait，便于 mock
+
+**Headless 测试方案**：
+1. **trait mock 测试**：mock `DrmDeviceOps` 返回预定义的 connector/crtc 列表，验证 connector 选择逻辑、CRTC 绑定逻辑
+2. **vkms 集成测试**（如有内核模块）：使用 `vkms` 内核模块创建虚拟 DRM 设备，测试实际 device 打开和 resource 枚举
+3. **编译测试**：`cargo check -p alacritty_kms --features kms`
+4. **buffer 生命周期测试**：mock GBM surface，验证 buffer 分配/释放的 Drop 行为，确保无 fd 泄漏
+
+### 里程碑 M2: EGL 图形上下文桥接
+
+**目标**：在 GBM surface 上创建 EGL display/surface/context，验证 glutin rwh 路径可行。
+
+**技术要点**：
+- `egl::display` 通过 `eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm_device_ptr)` 创建 EGL display
+- `egl::surface` 通过 `eglCreatePlatformWindowSurface(egl_display, config, gbm_surface_ptr)` 创建 EGL window surface
+- `egl::context` 配置 GLES2 context attributes，调用 `eglCreateContext`
+- 验证 `RawDisplayHandle`/`RawWindowHandle` 携带 GBM 指针时 glutin `create_gl_display`/`create_gl_surface` 的行为
+
+**Headless 测试方案**：
+1. **llvmpipe 软件渲染测试**：设置 `EGL_DRIVER=llvmpipe` / `LIBGL_ALWAYS_SOFTWARE=1`，在无 GPU 环境下创建 EGL context，执行 `glClearColor` + `glClear` + `eglSwapBuffers`，读取 buffer 像素验证颜色
+2. **glutin 路径验证测试**：构造携带 GBM 指针的 `RawDisplayHandle`/`RawWindowHandle`，调用 `alacritty::renderer::platform::create_gl_display`，验证返回的 `Display` 可用
+3. **surface 尺寸测试**：创建不同分辨率的 GBM surface + EGL surface，验证 viewport 正确映射
+4. **context loss 测试**：mock context 创建失败，验证错误处理与降级（GLES2 → fallback）
+
+### 里程碑 M3: 输入子系统
+
+**目标**：实现 libinput 事件捕获 + xkbcommon 转码，产出 winit 兼容的 KeyEvent。
+
+**技术要点**：
+- `input::libinput` 初始化 `Libinput::new_with_udev`，调用 `udev_assign_seat("seat0")`
+- `input::seat` 管理设备聚合，维护 keyboard/pointer 设备列表
+- `xkb::keymap` 加载 `pc105/us` 布局（`xkb::Keymap::new_from_names`）
+- `xkb::state` 维护修饰键状态机，`update_key(scan_code + 8, direction)` + `key_get_utf8`/`key_get_one_sym`
+- 扫描码 → xkb Keysym → winit `NamedKey` 映射表
+- 修饰键状态掩码（Ctrl/Alt/Shift/CapsLock）
+
+**Headless 测试方案**：
+1. **xkbcommon 转码单元测试**（纯内存，无需硬件）：
+   - 测试扫描码 30 → 'a'（无修饰键）
+   - 测试 Shift + 扫描码 30 → 'A'
+   - 测试 Backspace 扫描码 → `KEY_BackSpace` Keysym
+   - 测试方向键 → `KEY_Up`/`KEY_Down`/`KEY_Left`/`KEY_Right`
+   - 测试 Ctrl+C 修饰键检测
+   - 测试 CapsLock 切换
+2. **libinput mock 测试**：mock `Libinput` trait，注入预定义键盘事件序列，验证事件分发逻辑
+3. **seat 分配测试**：mock udev 上下文，验证 `udev_assign_seat("seat0")` 调用路径
+4. **NamedKey 映射完备性测试**：遍历所有 xkb Keysym → winit NamedKey 映射，确保无遗漏
+
+### 里程碑 M4: winit KMS 后端集成
+
+**目标**：在 fork 的 winit 中实现 `linux_kms` 后端，满足 winit 0.30 的 EventLoop/Window 公共接口。
+
+**技术要点**：
+- `EventLoop`：基于 `mio` poll，监听 DRM fd（page flip 事件）+ libinput fd（输入事件）
+- `Window`：全屏 GBM surface，`inner_size()` = connector mode resolution
+- `RawDisplayHandle`：返回 `GbmDevice` 指针（`RawDisplayHandle::Gbm(GbmDisplayHandle)`）
+- `RawWindowHandle`：返回 `GbmSurface` 指针（`RawWindowHandle::Gbm(GbmWindowHandle)`）
+- 事件转换：libinput keyboard event → xkb 转码 → `WindowEvent::KeyboardInput`
+- 帧调度：DRM page flip complete → `WindowEvent::RedrawRequested`
+- `MonitorHandle`：返回 DRM connector 信息（分辨率、刷新率）
+
+**Headless 测试方案**：
+1. **EventLoop 逻辑测试**：mock mio 事件源，注入定时器 + 输入事件，验证 `run_app` 的事件分发顺序
+2. **RawHandle 返回测试**：创建 mock KMS Window，验证 `window_handle()` 返回 `RawWindowHandle::Gbm`，`display_handle()` 返回 `RawDisplayHandle::Gbm`
+3. **事件转换完备性测试**：注入 mock libinput 事件序列，验证产出的 `WindowEvent` 类型和数量正确
+4. **编译测试**：`cargo check -p winit --features kms` 确保后端编译通过
+5. **窗口生命周期测试**：mock EventLoop，验证 Window 创建 → 事件处理 → 销毁的完整生命周期无 panic
+
+### 里程碑 M5: alacritty 适配与条件编译
+
+**目标**：在 alacritty 主项目中启用 DRM 后端，完成条件编译和平台适配。
+
+**技术要点**：
+- `alacritty/Cargo.toml`：新增 `drm` feature，声明 `alacritty_kms` 依赖，`winit/kms` feature
+- `Cargo.toml`（workspace）：`[patch.crates-io] winit = { path = "forks/winit" }`
+- `main.rs`：修改 `compile_error!` 放行 drm，添加 `Running on DRM/KMS` 日志
+- `display/window.rs`：`get_platform_window()` 增加 `#[cfg(feature = "drm")]` 分支
+- `display/mod.rs`：`Display::new()` 适配 KMS（`swap_buffers` → page flip，`set_visible` → no-op）
+- `renderer/platform.rs`：`create_gl_display()` 确保 GBM handle 走 `DisplayApiPreference::Egl` 路径
+
+**Headless 测试方案**：
+1. **编译矩阵测试**：
+   - `cargo check --features drm`（仅 DRM）
+   - `cargo check --features x11`（仅 X11，确保不回归）
+   - `cargo check --features wayland`（仅 Wayland，确保不回归）
+   - `cargo check`（默认 wayland+x11，确保不回归）
+2. **条件编译完备性测试**：静态分析 `#[cfg(feature = "drm")]` 代码块，确保所有 KMS 路径被正确隔离
+3. **Display::new 逻辑测试**：mock glutin context/surface，验证 KMS 路径下 Display 初始化的控制流
+4. **config 兼容性测试**：验证 DRM feature 下，`alacritty.toml` 中 window.position/size 等配置项被正确忽略或适配
+
+### 里程碑 M6: 系统集成与端到端验证
+
+**目标**：在真实 VT 环境完成全链路集成，引入 libseat 实现 rootless，交付可用制品。
+
+**技术要点**：
+- libseat 集成：通过 `libseat-sys` 调用 `libseat_open_device("/dev/dri/card0")` 获取已提权的 fd
+- VT 切换处理：监听 `SIGUSR1`/`SIGUSR2`（VT acquire/release），在 VT 切走时释放 DRM Master，切回时重新获取
+- 渲染同步：alacritty 的 damage-based 重绘模型对接 DRM page flip（仅在终端内容变化时提交 flip）
+- PTY 适配：确保 `tty::setup_env()` 设置 `TERM=alacritty` 和正确的 `COLS`/`LINES`
+- 信号处理：Ctrl+C → SIGINT 转发到 PTY 子进程
+
+**Headless 测试方案**：
+1. **libseat 集成测试**：mock libseat 返回 fd，验证设备打开/关闭路径
+2. **VT 信号处理测试**：mock `SIGUSR1`/`SIGUSR2` 信号，验证 DRM Master 释放/重新获取逻辑
+3. **渲染同步逻辑测试**：mock DRM page flip 事件，验证仅在 damage 非空时提交 flip
+4. **PTY 环境变量测试**：验证 `TERM`、`COLS`、`LINES` 在 KMS 模式下正确设置
+5. **端到端集成测试（vkms + llvmpipe）**：
+   - 加载 `vkms` 内核模块创建虚拟 DRM 设备
+   - 设置 `LIBGL_ALWAYS_SOFTWARE=1` 启用 llvmpipe
+   - 启动 alacritty DRM 二进制，通过 PTY 注入测试字符序列
+   - 读取 GBM buffer 内容，验证字符是否正确渲染（像素级对比）
+6. **交叉编译验证**：确保 `cargo build --features drm --release` 产出独立二进制
+
+## 实施注意事项
+
+### 性能
+- **事件循环**：使用 mio（非 tokio）在 winit 后端内部，因为 winit 0.30 自身基于 mio。保持与 winit 现有架构一致，避免引入额外 runtime
+- **渲染同步**：alacritty 是 damage-based 重绘，不是逐帧渲染。必须只在终端内容变化时提交 page flip，否则浪费 GPU 带宽。通过 `DamageTracker` 的 damage 列表决定是否提交
+- **buffer 交换**：使用 GBM surface 的 queue 深度 = 2（双缓冲），避免三缓冲的延迟
+
+### 日志
+- 复用 alacritty 现有 `log` crate + `LOG_TARGET_*` 常量模式
+- KMS 模块新增 `LOG_TARGET_KMS = "alacritty_kms"`
+- DRM/GBM/EGL 初始化关键步骤用 `info!`，事件分发细节用 `debug!`
+- 避免在每帧 page flip 事件中输出日志（高频率）
+
+### 向后兼容性
+- 所有 KMS 代码通过 `#[cfg(feature = "drm")]` 隔离，默认构建（`wayland + x11`）零影响
+- `[patch.crates-io] winit` 仅在 `--features drm` 时激活（通过 `[target.'cfg(...)']` 条件 patch）
+- 现有 `x11`/`wayland`/`macos`/`windows` 构建路径不受影响
+
+### 风险控制
+- **glutin rwh 路径未验证**：M2 是关键验证点。如果 glutin 0.32 不支持 GBM handle，需在 M4 引入最小 glutin patch（仅修改 EGL surface 创建路径）。M2 测试先行验证，降低后期返工风险
+- **winit 0.30 API 复杂度**：`ActiveEventLoop`/`ApplicationHandler`/`WindowHandle` 接口比 winit 0.27 复杂得多。M4 需预留充足时间
+- **软件渲染兼容性**：llvmpipe 不支持所有 GLES2 扩展（如 `GL_EXT_blend_func_extended`），测试时需验证 alacritty 的 Gles2Renderer fallback 逻辑
+
+## 关键代码结构
+
+### KMS 抽象 trait（用于 headless 测试 mock）
+
+```rust
+/// DRM 设备操作抽象，可在测试中 mock
+pub trait DrmDeviceOps {
+    type ResourceIter: Iterator<Item = ConnectorInfo>;
+    
+    /// 打开 DRM 设备并获取资源句柄
+    fn open(&mut self, path: &str) -> Result<()>;
+    
+    /// 获取所有连接器信息
+    fn connectors(&self) -> Self::ResourceIter;
+    
+    /// 获取可用的 CRTC
+    fn crtcs(&self) -> impl Iterator<Item = CrtcInfo>;
+    
+    /// 绑定 connector → crtc 并设置模式
+    fn set_mode(&mut self, connector: ConnectorInfo, crtc: CrtcInfo, mode: ModeInfo) -> Result<()>;
+    
+    /// 提交 page flip 请求
+    fn page_flip(&mut self, crtc: CrtcInfo, fb: FramebufferInfo) -> Result<()>;
+    
+    /// 读取并分发 DRM 事件（page flip complete / vblank）
+    fn poll_events(&mut self) -> impl Iterator<Item = DrmEvent>;
+}
+
+/// xkbcommon 状态机封装
+pub struct XkbState {
+    state: xkb::State,
+}
+
+impl XkbState {
+    pub fn new(keymap: &xkb::Keymap) -> Self { ... }
+    
+    /// 处理 libinput 按键事件，更新修饰键状态
+    pub fn update_key(&mut self, scan_code: u32, direction: KeyDirection) { ... }
+    
+    /// 获取按键的 UTF8 文本（普通字符键）
+    pub fn key_utf8(&self, scan_code: u32) -> String { ... }
+    
+    /// 获取按键的 Keysym（控制键/功能键）
+    pub fn key_keysym(&self, scan_code: u32) -> Keysym { ... }
+    
+    /// 检查指定修饰键是否激活
+    pub fn is_modifier_active(&self, mod_name: &str) -> bool { ... }
+}
+
+/// winit KMS 后端的 RawWindowHandle 返回
+/// 这是让 glutin EGL 路径工作的关键
+impl HasWindowHandle for KmsWindow {
+    fn window_handle(&self) -> Result<WindowHandle> {
+        // 返回 GBM surface 指针，glutin 会据此调用
+        // eglCreatePlatformWindowSurface(display, config, gbm_surface_ptr, ...)
+        let mut handle = GbmWindowHandle::new(self.gbm_surface.as_ptr());
+        Ok(unsafe { WindowHandle::borrow_raw(handle.into()) })
+    }
+}
+
+impl HasDisplayHandle for KmsEventLoop {
+    fn display_handle(&self) -> Result<DisplayHandle> {
+        // 返回 GBM device 指针，glutin 会据此调用
+        // eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm_device_ptr, ...)
+        let mut handle = GbmDisplayHandle::new(self.gbm_device.as_ptr());
+        Ok(unsafe { DisplayHandle::borrow_raw(handle.into()) })
+    }
+}
+```
+
+
+## Agent Extensions
+
+### Skill
+- **cnb-code-commit**
+  - Purpose: 在每个里程碑开发任务完成后，提交代码并创建 PR 以供代码评审
+  - Expected outcome: 每个里程碑产出独立 PR，包含完整代码变更和测试，通过 CI 编译和 headless 测试验证
+
+### SubAgent
+- **code-explorer**
+  - Purpose: 在 M4（winit KMS 后端集成）阶段，需要深入探索 winit 0.30.9 的 `platform_impl` 内部结构，了解 EventLoop/Window/ApplicationHandler 的完整 trait 签名和实现要求
+  - Expected outcome: 产出 winit 0.30 后端实现的精确接口清单，指导 KMS 后端的 trait 实现不遗漏任何必需方法
+
+## TODOS
+
+- [ ] M1: 实现 KMS 设备抽象层 - 封装 DRM device/connector/crtc/framebuffer 和 GBM device/surface，定义 DrmDeviceOps/GbmSurfaceOps trait（alacritty_kms/src/kms/ + gbm/ + traits.rs），约 300 行
+- [ ] M1: 实现 DRM page flip 请求与 VBlank 事件处理逻辑（alacritty_kms/src/kms/page_flip.rs），约 250 行
+- [ ] M1: 编写 headless 测试 - mock trait 验证 connector 选择/CRTC 绑定/buffer 生命周期，vkms 集成测试（alacritty_kms/tests/），约 300 行
+- [ ] M2: 实现 EGL display/surface/context 创建 - 从 GBM 指针初始化 EGL（alacritty_kms/src/egl/），约 280 行
+- [ ] M2: 验证 glutin rwh 路径 - 构造 GBM RawDisplayHandle/RawWindowHandle 调用 alacritty renderer/platform.rs，验证 EGL 上下文可用，约 200 行
+- [ ] M2: 编写 headless 测试 - llvmpipe 软件渲染下创建 EGL context + glClear + 像素验证，glutin 路径集成测试，约 300 行
+- [ ] M3: 实现 xkbcommon keymap 加载与 state 状态机 - 扫描码转码 + 修饰键管理（alacritty_kms/src/xkb/），约 250 行
+- [ ] M3: 实现 libinput 上下文 + seat 绑定 + 事件分发 + Keysym→NamedKey 映射（alacritty_kms/src/input/），约 300 行
+- [ ] M3: 编写 headless 测试 - xkbcommon 纯内存转码测试（Shift/Ctrl/方向键/Backspace）+ libinput mock 事件分发测试，约 300 行
+- [ ] M4: 使用 [subagent:code-explorer] 深入探索 winit 0.30 platform_impl 结构，然后实现 KMS EventLoop - mio 驱动 DRM fd + libinput fd 多路复用（forks/winit/src/platform_impl/linux_kms/event_loop.rs），约 300 行
+- [ ] M4: 实现 KMS Window - 全屏 GBM surface + RawDisplayHandle/RawWindowHandle 返回 GBM 指针（forks/winit/src/platform_impl/linux_kms/window.rs + raw_handle.rs），约 280 行
+- [ ] M4: 实现 KMS 事件桥接 - libinput→xkb→winit WindowEvent 转换 + MonitorHandle（forks/winit/src/platform_impl/linux_kms/keyboard.rs + pointer.rs + monitor.rs），约 300 行
+- [ ] M4: 编写 headless 测试 - EventLoop mock 事件分发 + RawHandle 类型验证 + 事件转换完备性测试，约 250 行
+- [ ] M5: 配置 Cargo.toml drm feature + workspace patch + 条件编译放行（Cargo.toml + alacritty/Cargo.toml + main.rs），约 100 行
+- [ ] M5: 适配 alacritty 平台代码 - window.rs get_platform_window drm 分支 + mod.rs Display::new KMS 适配 + platform.rs EGL 路径（alacritty/src/display/ + renderer/），约 250 行
+- [ ] M5: 编写编译矩阵测试 - 验证 drm/x11/wayland/default 四种 feature 组合编译通过 + 条件编译完备性检查，约 200 行
+- [ ] M6: 集成 libseat 实现 rootless + VT 信号处理（SIGUSR1/2 → DRM Master 释放/重获），约 280 行
+- [ ] M6: 对接 alacritty damage 重绘与 DRM page flip 同步 - 仅在 damage 非空时提交 flip，约 250 行
+- [ ] M6: 编写端到端集成测试 - vkms + llvmpipe 下启动 alacritty + PTY 注入字符 + GBM buffer 像素验证，约 300 行
+- [ ] M6: 系统集成与制品验证 - cargo build --features drm --release 产出独立二进制 + 全链路人工确认，约 150 行
