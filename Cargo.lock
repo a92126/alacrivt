@@ -100,8 +100,10 @@ dependencies = [
  "drm",
  "drm-fourcc",
  "gbm",
+ "khronos-egl",
  "libc",
  "log",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -1037,6 +1039,16 @@ checksum = "ec48937a97411dcb524a265206ccd4c90bb711fca92b2792c407f268825b9305"
 dependencies = [
  "once_cell",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "khronos-egl"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+dependencies = [
+ "libc",
+ "libloading",
 ]
 
 [[package]]

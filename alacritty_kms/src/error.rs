@@ -30,6 +30,9 @@ pub enum Error {
     /// GBM device or surface creation failed.
     GbmInitFailed(String),
 
+    /// EGL display/surface/context creation failed.
+    EglInitFailed(String),
+
     /// An operation was attempted on an uninitialized or already-destroyed resource.
     InvalidState(String),
 
@@ -49,6 +52,7 @@ impl fmt::Display for Error {
             Error::DeviceOpen(path) => write!(f, "Failed to open DRM device at {path}"),
             Error::MasterAcquireFailed => write!(f, "Failed to acquire DRM master privileges"),
             Error::GbmInitFailed(msg) => write!(f, "GBM initialization failed: {msg}"),
+            Error::EglInitFailed(msg) => write!(f, "EGL initialization failed: {msg}"),
             Error::InvalidState(msg) => write!(f, "Invalid device state: {msg}"),
             Error::FlipPending => {
                 write!(f, "A page flip is already pending for this CRTC")

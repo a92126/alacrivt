@@ -430,9 +430,9 @@ impl HasDisplayHandle for KmsEventLoop {
 
 ## TODOS
 
-- [ ] M1: 实现 KMS 设备抽象层 - 封装 DRM device/connector/crtc/framebuffer 和 GBM device/surface，定义 DrmDeviceOps/GbmSurfaceOps trait（alacritty_kms/src/kms/ + gbm/ + traits.rs），约 300 行
-- [ ] M1: 实现 DRM page flip 请求与 VBlank 事件处理逻辑（alacritty_kms/src/kms/page_flip.rs），约 250 行
-- [ ] M1: 编写 headless 测试 - mock trait 验证 connector 选择/CRTC 绑定/buffer 生命周期，vkms 集成测试（alacritty_kms/tests/），约 300 行
+- [x] M1: 实现 KMS 设备抽象层 - 封装 DRM device/connector/crtc/framebuffer 和 GBM device/surface，定义 DrmDeviceOps/GbmSurfaceOps trait（alacritty_kms/src/kms/ + gbm/ + traits.rs），约 300 行（2026-08-03 分支 drm_0803_m1，提交 6fde0c60）
+- [x] M1: 实现 DRM page flip 请求与 VBlank 事件处理逻辑（alacritty_kms/src/kms/page_flip.rs），约 250 行（同上）
+- [x] M1: 编写 headless 测试 - mock trait 验证 connector 选择/CRTC 绑定/buffer 生命周期（alacritty_kms/tests/），约 300 行（27 测试通过，vkms 集成测试因容器无内核模块延后）
 - [ ] M2: 实现 EGL display/surface/context 创建 - 从 GBM 指针初始化 EGL（alacritty_kms/src/egl/），约 280 行
 - [ ] M2: 验证 glutin rwh 路径 - 构造 GBM RawDisplayHandle/RawWindowHandle 调用 alacritty renderer/platform.rs，验证 EGL 上下文可用，约 200 行
 - [ ] M2: 编写 headless 测试 - llvmpipe 软件渲染下创建 EGL context + glClear + 像素验证，glutin 路径集成测试，约 300 行

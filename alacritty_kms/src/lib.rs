@@ -12,6 +12,7 @@
 //! - [`traits`] — Abstract traits for headless testing of KMS logic
 //! - [`error`] — Unified error type
 
+pub mod egl;
 pub mod error;
 pub mod gbm;
 pub mod kms;
