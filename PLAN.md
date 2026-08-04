@@ -46,6 +46,11 @@
 - **软件渲染测试**：使用 Mesa 的 llvmpipe 软件渲染器 + `kmsdummy` 或 `vkms` 内核模块创建虚拟 DRM 设备
 - **编译验证测试**：CI 中 `cargo check --features drm` 确保条件编译正确性
 
+**2.1 KVM 实机测试与输入注入（2026-08-04 新增）**
+- **实机测试环境**：KVM 虚拟机（virtio-gpu `card0`，1280x800，纯 console 无 Xorg）+ drmtty 容器构建 + 宿主机 `transfer/` 中转 + PPM 像素验证（复用 M2 方案）
+- **输入注入方案**：宿主机 `virsh qemu-monitor-command debian input-send-event` 向 kvm 注入键盘/指针事件，经 QEMU USB Tablet + PS/2 键盘 → kvm `/dev/input/event*` → libinput → M3 input 后端，全链路已字节级验证（KEY_A=0x1e、KEY_ENTER=0x1c、EV_ABS X/Y）。这解决了自动化测试"无交互方式"的问题：宿主可脚本化注入任意按键/坐标，kvm 内程序断言收到的 winit 事件
+- **QEMU qcode 键名**：`a`-`z`、`0`-`9`、`ret`/`spc`/`esc`/`tab`/`up`/`down`/`left`/`right`/`backspace`/`ctrl`/`alt`/`shift` 等（`sendkey` 与 `input-send-event` 均支持）
+
 **3. winit 后端隔离策略**
 在 fork 的 winit 中，通过 `cfg(feature = "kms")` 条件编译隔离 KMS 后端代码。alacritty 侧通过新增 `drm` feature 启用，与现有 `x11`/`wayland` feature 互斥。编译时通过 `compile_error!` 保证至少一个后端被启用。
 
@@ -164,20 +169,27 @@ graph TB
 ### 修改: winit fork
 
 ```
-/workspace/forks/
-└── winit/                            # [NEW] winit 0.30.9 fork
+/workspace/winit_drm/                 # [NEW] winit 0.30.9 fork（沿用仓库已有目录，PLAN 原 forks/winit 已废弃）
     ├── Cargo.toml                    # [MODIFY] 新增 kms feature + drm/gbm/input/xkbcommon 依赖
     └── src/
+        ├── platform_impl/mod.rs      # [MODIFY] cfg_aliases 新增 kms_platform，路由到 linux_kms
         └── platform_impl/
             └── linux_kms/            # [NEW] KMS 后端实现
                 ├── mod.rs            # [NEW] 后端入口，条件编译注册
-                ├── event_loop.rs     # [NEW] EventLoop 实现：mio 驱动 DRM + libinput fd
+                ├── event_loop.rs     # [NEW] EventLoop 实现：poll 驱动 DRM + libinput fd
                 ├── window.rs          # [NEW] Window 实现：全屏 GBM surface，返回 rwh handle
                 ├── monitor.rs        # [NEW] MonitorHandle 实现：DRM connector 信息
                 ├── keyboard.rs       # [NEW] 键盘事件：libinput → xkb → winit KeyEvent
                 ├── pointer.rs        # [NEW] 指针事件：libinput → 虚拟坐标 → winit MouseEvent
                 └── raw_handle.rs     # [NEW] RawDisplayHandle/RawWindowHandle：返回 GBM 指针
 ```
+
+> 注：winit 0.30 后端需实现的最小接口面（2026-08-04 探索结论，详见 `gemini.md`/code-explorer）：
+> - `platform_impl::EventLoop<T>`：`new`/`run_on_demand`/`pump_events`/`create_proxy`/`window_target`/`AsFd`
+> - `platform_impl::ActiveEventLoop`：`create_window`、`set_control_flow`/`exit`/`exiting`、`raw_display_handle_rwh_06`
+> - `platform_impl::Window`：`raw_window_handle_rwh_06`/`raw_display_handle_rwh_06` + inner_size/request_redraw 等
+> - `linux/mod.rs` 的 `Backend`/`Window`/`EventLoop`/`ActiveEventLoop`/`OsError` 枚举新增 `#[cfg(kms_platform)]` 变体 + `EventLoop::new` 环境探测分支
+> - cfg 定义在 `build.rs` 的 `cfg_aliases!`：新增 `kms_platform: { all(feature = "kms", free_unix, not(redox)) }`
 
 ### 修改: alacritty 主项目
 
@@ -276,6 +288,31 @@ graph TB
 3. **事件转换完备性测试**：注入 mock libinput 事件序列，验证产出的 `WindowEvent` 类型和数量正确
 4. **编译测试**：`cargo check -p winit --features kms` 确保后端编译通过
 5. **窗口生命周期测试**：mock EventLoop，验证 Window 创建 → 事件处理 → 销毁的完整生命周期无 panic
+
+**KVM 实机测试方案**（2026-08-04 新增，解决自动化交互问题）：
+
+**输入注入方案（核心）**：利用宿主机 libvirt/QEMU 的 QMP `input-send-event` 命令向 kvm 虚拟机注入键盘/指针事件，已验证完整链路：
+- 注入命令：`virsh qemu-monitor-command debian '{"execute":"input-send-event","arguments":{"events":[...]}}'`
+- 键盘注入：`{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"a"}}}` — QEMU qcode 名（`a`/`ret`/`up`/`down`/`left`/`right`/`spc`/`esc`/`tab` 等）
+- 指针绝对坐标：`{"type":"abs","data":{"axis":"x","value":640}}` + `axis:"y"`（QEMU USB Tablet 上报 EV_ABS ABS_X/ABS_Y）
+- 鼠标按键：`{"type":"btn","data":{"down":true,"button":"left"}}`
+- **已验证**：注入 `a` 键后 kvm `/dev/input/event0` 收到 `EV_KEY code=0x1e value=1/0`；注入 Enter 收到 `code=0x1c`；注入 abs 后 event1 收到 `EV_ABS ABS_X=640 ABS_Y=400`。即：宿主 virsh → QEMU → kvm evdev → libinput → M3 input 后端 → winit KMS 键盘事件，全链路可行
+- 该方案为自动化测试提供"外部键盘/鼠标"来源，替代人工交互
+
+**实机测试项**：
+1. **KMS EventLoop 冒烟测试**：在 kvm 启动 winit KMS 后端，验证 EventLoop 创建成功、Window 全屏创建、`RedrawRequested` 事件循环正常
+2. **键盘事件端到端**：启动测试程序后，宿主注入 `sendkey`/`input-send-event` 键盘序列（如 `hello<enter>`），断言 kvm 内程序收到对应 `WindowEvent::KeyboardInput`（字符 'h'/'e'/'l'/'l'/'o'、Enter NamedKey）
+3. **方向键/修饰键端到端**：注入 `up`/`down`/`ctrl-c`，断言收到 `ArrowUp`/`ArrowDown`/`Control`+`c` 事件
+4. **指针事件端到端**：注入 abs 坐标序列，断言收到 `CursorMoved` 且坐标值正确
+5. **RawHandle 实机验证**：在 kvm 上调用 `window_handle()`/`display_handle()`，断言返回 `RawWindowHandle::Gbm`/`RawDisplayHandle::Gbm` 且指针非空
+6. **帧渲染验证**：页面渲染后通过 GBM buffer `glReadPixels`/PPM 落盘验证（复用 M2 的 PPM 方案），确认 KMS 后端渲染链路（EventLoop → RedrawRequested → renderer → page flip）正确
+
+**实机测试脚本**：`scripts/kvm_m4_test.sh`
+- drmtty 内 `cargo build --release --features kms`（winit fork + alacritty_kms）
+- 二进制经宿主 `transfer/` → `scp kvm:/tmp/`
+- kvm 上 `chvt 1` + 前台运行测试程序
+- 宿主用 `virsh input-send-event` 注入输入序列
+- kvm 内程序输出 PASS/FAIL + PPM，scp 回宿主验证像素
 
 ### 里程碑 M5: alacritty 适配与条件编译
 
@@ -446,10 +483,13 @@ impl HasDisplayHandle for KmsEventLoop {
 - [x] M3: 实现 libinput 上下文 + seat 绑定 + 事件分发 + Keysym→NamedKey 映射（alacritty_kms/src/input/），约 300 行（同上）
 - [x] M3: 编写 headless 测试 - xkbcommon 纯内存转码测试（Shift/Ctrl/方向键/Backspace）+ libinput mock 事件分发测试，约 300 行（lib 34 + input_test 23 = 57 测试通过）
 - [ ] M3: pointer/touch 输入未实现 - 延后至 M4/M6（`input::pointer` 虚拟鼠标依赖 winit 后端坐标映射，KMS 无系统鼠标；touch 暂不支持）。libinput 的 pointer/touch 事件已在 `keyboard_events` 中过滤忽略，不影响键盘链路
-- [ ] M4: 使用 [subagent:code-explorer] 深入探索 winit 0.30 platform_impl 结构，然后实现 KMS EventLoop - mio 驱动 DRM fd + libinput fd 多路复用（forks/winit/src/platform_impl/linux_kms/event_loop.rs），约 300 行
-- [ ] M4: 实现 KMS Window - 全屏 GBM surface + RawDisplayHandle/RawWindowHandle 返回 GBM 指针（forks/winit/src/platform_impl/linux_kms/window.rs + raw_handle.rs），约 280 行
-- [ ] M4: 实现 KMS 事件桥接 - libinput→xkb→winit WindowEvent 转换 + MonitorHandle（forks/winit/src/platform_impl/linux_kms/keyboard.rs + pointer.rs + monitor.rs），约 300 行
+- [x] M4: 探索 winit 0.30 platform_impl 结构（code-explorer 产出接口清单，见 PLAN.md 目录结构注 + gemini.md），并验证 QEMU 输入注入链路（virsh input-send-event → kvm evdev → libinput，2026-08-04 实测 KEY_A/KEY_ENTER/ABS 坐标字节级确认）
+- [ ] M4: 搭建 winit fork（winit_drm/）：build.rs cfg_aliases 新增 kms_platform + Cargo.toml kms feature + platform_impl/mod.rs 路由（约 100 行）
+- [ ] M4: 实现 KMS EventLoop - poll 驱动 DRM fd + libinput fd 多路复用（winit_drm/src/platform_impl/linux_kms/event_loop.rs），约 300 行
+- [ ] M4: 实现 KMS Window - 全屏 GBM surface + RawDisplayHandle/RawWindowHandle 返回 GBM 指针（winit_drm/src/platform_impl/linux_kms/window.rs + raw_handle.rs），约 280 行
+- [ ] M4: 实现 KMS 事件桥接 - libinput→xkb→winit WindowEvent 转换 + MonitorHandle（winit_drm/src/platform_impl/linux_kms/keyboard.rs + pointer.rs + monitor.rs），约 300 行
 - [ ] M4: 编写 headless 测试 - EventLoop mock 事件分发 + RawHandle 类型验证 + 事件转换完备性测试，约 250 行
+- [ ] M4: KVM 实机测试 - 冒烟 + 键盘/方向键/修饰键/指针端到端 + RawHandle 验证 + PPM 渲染验证（scripts/kvm_m4_test.sh，virsh input-send-event 注入）
 - [ ] M5: 配置 Cargo.toml drm feature + workspace patch + 条件编译放行（Cargo.toml + alacritty/Cargo.toml + main.rs），约 100 行
 - [ ] M5: 适配 alacritty 平台代码 - window.rs get_platform_window drm 分支 + mod.rs Display::new KMS 适配 + platform.rs EGL 路径（alacritty/src/display/ + renderer/），约 250 行
 - [ ] M5: 编写编译矩阵测试 - 验证 drm/x11/wayland/default 四种 feature 组合编译通过 + 条件编译完备性检查，约 200 行
