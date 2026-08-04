@@ -155,6 +155,43 @@ impl EglDisplay {
         })
     }
 
+    /// Choose an EGL config whose native visual ID matches the given GBM
+    /// format.
+    ///
+    /// This mirrors the approach used by the reference C demo: iterate the
+    /// configs matching `attribs` and pick the one whose `EGL_NATIVE_VISUAL_ID`
+    /// equals `format`. Drivers like virtio-gpu only accept specific formats,
+    /// so matching the native visual ID is required for correct scanout.
+    pub fn choose_config_matching(
+        &self,
+        attribs: &[i32],
+        format: u32,
+    ) -> Result<Option<egl::Config>> {
+        // Ask EGL how many configs match, then collect them.
+        let count = self.instance.matching_config_count(self.display, attribs).map_err(|e| {
+            log::error!("eglChooseConfig (count) failed: {e}");
+            Error::EglInitFailed(format!("EGL choose config failed: {e}"))
+        })?;
+
+        let mut configs = Vec::with_capacity(count);
+        self.instance.choose_config(self.display, attribs, &mut configs).map_err(|e| {
+            log::error!("eglChooseConfig failed: {e}");
+            Error::EglInitFailed(format!("EGL choose config failed: {e}"))
+        })?;
+
+        for config in configs {
+            let native_id = self
+                .instance
+                .get_config_attrib(self.display, config, egl::NATIVE_VISUAL_ID)
+                .unwrap_or(-1);
+            if native_id as u32 == format {
+                return Ok(Some(config));
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Create an OpenGL ES 2 context on this display.
     pub fn create_context(&self, config: egl::Config) -> Result<EglContext> {
         EglContext::new(&self.instance, self.display, config, None)

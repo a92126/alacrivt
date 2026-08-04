@@ -436,6 +436,11 @@ impl HasDisplayHandle for KmsEventLoop {
 - [x] M2: 实现 EGL display/surface/context 创建 - 从 GBM 指针初始化 EGL（alacritty_kms/src/egl/），约 280 行（2026-08-03 分支 drm_0803_m2，提交 10eff4ce）
 - [x] M2: 验证 glutin rwh 路径 - 构造 GBM RawDisplayHandle/RawWindowHandle（alacritty_kms/tests/glutin_rwh_test.rs），glatin 0.32.3 已确认原生支持 RawDisplayHandle::Gbm → EGL_PLATFORM_GBM_KHR；完整 runtime 验证待 M6 真实硬件
 - [x] M2: 编写 headless 测试 - llvmpipe 软件渲染下创建 EGL context + glClear + 像素验证（egl_context_test.rs 10 测试，Surfaceless 平台 + pbuffer；glutin 路径集成测试 5 个），约 300 行
+- [x] M2: 实机测试 - kvm 虚拟机（virtio-gpu）验证 GBM+EGL+GLES2 全链路（alacritty_kms/examples/kms_egl_demo.rs，2026-08-04 分支 drm_0803_m2）
+  - 实测结果：GBM device(backend=drm) → XRGB8888 surface → EGL display(Mesa 1.5) → config 匹配(native visual id) → GLES2 context → glClear 绿色 → 像素 [0,255,0,255] 验证通过 → PPM 落盘(100% 绿色像素) → eglSwapBuffers → drmModeSetCrtc → 屏幕显示 5s → CRTC 恢复，退出码 0
+  - 产物：transfer/kms_egl_demo_result.ppm（1280x800 PPM，全绿验证）
+  - 新增 GbmDevice::create_surface_with_format（多格式回退，规避 virtio-gpu 格式限制）+ EglDisplay::choose_config_matching（按 native visual id 匹配 config）
+  - 说明：libEGL 运行时动态加载（khronos-egl dynamic），kvm 无需装额外包；screendump 因 virtio-vga-gl 无 CPU framebuffer 不可用，改用程序内 glReadPixels + PPM 验证
 - [ ] M3: 实现 xkbcommon keymap 加载与 state 状态机 - 扫描码转码 + 修饰键管理（alacritty_kms/src/xkb/），约 250 行
 - [ ] M3: 实现 libinput 上下文 + seat 绑定 + 事件分发 + Keysym→NamedKey 映射（alacritty_kms/src/input/），约 300 行
 - [ ] M3: 编写 headless 测试 - xkbcommon 纯内存转码测试（Shift/Ctrl/方向键/Backspace）+ libinput mock 事件分发测试，约 300 行

@@ -76,6 +76,24 @@ impl GbmDevice {
     /// * `width` - Surface width in pixels.
     /// * `height` - Surface height in pixels.
     pub fn create_surface(&self, width: u32, height: u32) -> Result<super::GbmSurface> {
+        self.create_surface_with_format(width, height, gbm::Format::Xrgb8888)
+    }
+
+    /// Create a GBM surface with an explicit pixel format.
+    ///
+    /// Some drivers (e.g. virtio-gpu) only support a limited set of formats.
+    /// Callers can try several formats in order and use the first that works.
+    ///
+    /// # Arguments
+    /// * `width` - Surface width in pixels.
+    /// * `height` - Surface height in pixels.
+    /// * `format` - The GBM pixel format (e.g. Xrgb8888, Argb8888).
+    pub fn create_surface_with_format(
+        &self,
+        width: u32,
+        height: u32,
+        format: gbm::Format,
+    ) -> Result<super::GbmSurface> {
         let device = self
             .device
             .as_ref()
@@ -85,15 +103,20 @@ impl GbmDevice {
             .create_surface::<()>(
                 width,
                 height,
-                gbm::Format::Xrgb8888,
+                format,
                 gbm::BufferObjectFlags::SCANOUT | gbm::BufferObjectFlags::RENDERING,
             )
             .map_err(|e| {
-                log::error!("Failed to create GBM surface {}x{}: {e}", width, height);
+                log::error!(
+                    "Failed to create GBM surface {}x{} ({:?}): {e}",
+                    width,
+                    height,
+                    format
+                );
                 Error::GbmInitFailed(e.to_string())
             })?;
 
-        log::debug!("Created GBM surface {}x{}", width, height);
+        log::debug!("Created GBM surface {}x{} ({:?})", width, height, format);
 
         super::GbmSurface::new(surface, width, height)
     }
