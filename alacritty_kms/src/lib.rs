@@ -15,7 +15,9 @@
 pub mod egl;
 pub mod error;
 pub mod gbm;
+pub mod input;
 pub mod kms;
 pub mod traits;
+pub mod xkb;
 
 pub use error::{Error, Result};

@@ -10,9 +10,12 @@ description = "DRM/KMS backend library for alacritty terminal emulator"
 drm = "0.14"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 drm-fourcc = "2.2"
+input = { version = "0.10", default-features = false, features = ["udev", "libinput_1_21"] }
 khronos-egl = { version = "6.0", default-features = false, features = ["1_5", "dynamic"] }
 libc = "0.2"
 log = "0.4"
+udev = "0.9"
+xkbcommon = { version = "0.9", default-features = false }
 
 [dev-dependencies]
 raw-window-handle = "0.6"

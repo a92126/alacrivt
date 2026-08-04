@@ -33,6 +33,12 @@ pub enum Error {
     /// EGL display/surface/context creation failed.
     EglInitFailed(String),
 
+    /// XKB keymap compilation or state creation failed.
+    XkbInitFailed(String),
+
+    /// libinput context initialization or seat assignment failed.
+    LibinputInitFailed(String),
+
     /// An operation was attempted on an uninitialized or already-destroyed resource.
     InvalidState(String),
 
@@ -53,6 +59,8 @@ impl fmt::Display for Error {
             Error::MasterAcquireFailed => write!(f, "Failed to acquire DRM master privileges"),
             Error::GbmInitFailed(msg) => write!(f, "GBM initialization failed: {msg}"),
             Error::EglInitFailed(msg) => write!(f, "EGL initialization failed: {msg}"),
+            Error::XkbInitFailed(msg) => write!(f, "XKB initialization failed: {msg}"),
+            Error::LibinputInitFailed(msg) => write!(f, "libinput initialization failed: {msg}"),
             Error::InvalidState(msg) => write!(f, "Invalid device state: {msg}"),
             Error::FlipPending => {
                 write!(f, "A page flip is already pending for this CRTC")

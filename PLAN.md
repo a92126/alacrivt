@@ -442,9 +442,9 @@ impl HasDisplayHandle for KmsEventLoop {
   - 产物：transfer/kms_egl_demo_result.ppm（绿）+ transfer/kms_egl_demo_red.ppm（红，1280x800）
   - 新增 GbmDevice::create_surface_with_format（多格式回退，规避 virtio-gpu 格式限制）+ EglDisplay::choose_config_matching（按 native visual id 匹配 config）
   - 说明：libEGL 运行时动态加载（khronos-egl dynamic），kvm 无需装额外包；screendump 因 virtio-vga-gl 无 CPU framebuffer 不可用，spice tcp 亦不支持硬件加速（qemu 观测乱码），采用程序内 glReadPixels + PPM 验证
-- [ ] M3: 实现 xkbcommon keymap 加载与 state 状态机 - 扫描码转码 + 修饰键管理（alacritty_kms/src/xkb/），约 250 行
-- [ ] M3: 实现 libinput 上下文 + seat 绑定 + 事件分发 + Keysym→NamedKey 映射（alacritty_kms/src/input/），约 300 行
-- [ ] M3: 编写 headless 测试 - xkbcommon 纯内存转码测试（Shift/Ctrl/方向键/Backspace）+ libinput mock 事件分发测试，约 300 行
+- [x] M3: 实现 xkbcommon keymap 加载与 state 状态机 - 扫描码转码 + 修饰键管理（alacritty_kms/src/xkb/），约 250 行（2026-08-04）
+- [x] M3: 实现 libinput 上下文 + seat 绑定 + 事件分发 + Keysym→NamedKey 映射（alacritty_kms/src/input/），约 300 行（同上）
+- [x] M3: 编写 headless 测试 - xkbcommon 纯内存转码测试（Shift/Ctrl/方向键/Backspace）+ libinput mock 事件分发测试，约 300 行（lib 13 + input_test 9 = 22 测试通过）
 - [ ] M4: 使用 [subagent:code-explorer] 深入探索 winit 0.30 platform_impl 结构，然后实现 KMS EventLoop - mio 驱动 DRM fd + libinput fd 多路复用（forks/winit/src/platform_impl/linux_kms/event_loop.rs），约 300 行
 - [ ] M4: 实现 KMS Window - 全屏 GBM surface + RawDisplayHandle/RawWindowHandle 返回 GBM 指针（forks/winit/src/platform_impl/linux_kms/window.rs + raw_handle.rs），约 280 行
 - [ ] M4: 实现 KMS 事件桥接 - libinput→xkb→winit WindowEvent 转换 + MonitorHandle（forks/winit/src/platform_impl/linux_kms/keyboard.rs + pointer.rs + monitor.rs），约 300 行
