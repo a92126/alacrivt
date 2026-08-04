@@ -289,6 +289,14 @@ graph TB
 4. **编译测试**：`cargo check -p winit --features kms` 确保后端编译通过
 5. **窗口生命周期测试**：mock EventLoop，验证 Window 创建 → 事件处理 → 销毁的完整生命周期无 panic
 
+> **M4 headless 完成状态（2026-08-04）**：
+> - 事件转换：`input.rs` 的 `KmsKeyboard::translate` / `physical_key`（evdev→KeyCode 映射）+ `seat_event_to_window_event` / `cursor_moved_event`，含字符/命名键/Release/Unknown 丢弃/控制键测试
+> - RawHandle：`raw_handle.rs` 单测验证 `RawDisplayHandle::Gbm` / `RawWindowHandle::Gbm` 类型 + 指针往返 + Copy
+> - 分发逻辑：`event_loop.rs` 的 `translate_seat_events` 纯函数（mock SeatEvent 序列 → 回调顺序）
+> - 帧调度：`poll_once` 内 `drm_events_pending`（libc::poll timeout=0）→ page flip 完成发 `RedrawRequested`
+> - 共 23 个 winit kms lib 测试 + 89 个 alacritty_kms 测试通过；`cargo check -p winit --features kms` 编译通过（x11/wayland 单后端回归也通过）
+> - 顺带修复：`DrmDevice` 打开设 `O_NONBLOCK`（issue_0803_m2 P0，receive_events 不再阻塞事件循环）
+
 **KVM 实机测试方案**（2026-08-04 新增，解决自动化交互问题）：
 
 **输入注入方案（核心）**：利用宿主机 libvirt/QEMU 的 QMP `input-send-event` 命令向 kvm 虚拟机注入键盘/指针事件，已验证完整链路：
@@ -313,6 +321,12 @@ graph TB
 - kvm 上 `chvt 1` + 前台运行测试程序
 - 宿主用 `virsh input-send-event` 注入输入序列
 - kvm 内程序输出 PASS/FAIL + PPM，scp 回宿主验证像素
+
+> **M4 KVM 实机测试状态（2026-08-04）**：
+> - 测试程序 `winit_drm/examples/kms_m4_test.rs` 已编写并 release 构建成功（3.8MB）
+> - 脚本 `scripts/kvm_m4_test.sh` 已就绪（构建→transfer→scp→chvt1 运行→注入→断言）
+> - 传输链路已验证（transfer/ → kvm:/tmp/ 可达，之前 M2 已跑通同一路径）
+> - 尚待执行：脚本运行 + 断言输出收集（冒烟/键盘/方向键/修饰键/指针端到端 + RawHandle 验证）
 
 ### 里程碑 M5: alacritty 适配与条件编译
 
@@ -484,12 +498,14 @@ impl HasDisplayHandle for KmsEventLoop {
 - [x] M3: 编写 headless 测试 - xkbcommon 纯内存转码测试（Shift/Ctrl/方向键/Backspace）+ libinput mock 事件分发测试，约 300 行（lib 34 + input_test 23 = 57 测试通过）
 - [ ] M3: pointer/touch 输入未实现 - 延后至 M4/M6（`input::pointer` 虚拟鼠标依赖 winit 后端坐标映射，KMS 无系统鼠标；touch 暂不支持）。libinput 的 pointer/touch 事件已在 `keyboard_events` 中过滤忽略，不影响键盘链路
 - [x] M4: 探索 winit 0.30 platform_impl 结构（code-explorer 产出接口清单，见 PLAN.md 目录结构注 + gemini.md），并验证 QEMU 输入注入链路（virsh input-send-event → kvm evdev → libinput，2026-08-04 实测 KEY_A/KEY_ENTER/ABS 坐标字节级确认）
-- [ ] M4: 搭建 winit fork（winit_drm/）：build.rs cfg_aliases 新增 kms_platform + Cargo.toml kms feature + platform_impl/mod.rs 路由（约 100 行）
-- [ ] M4: 实现 KMS EventLoop - poll 驱动 DRM fd + libinput fd 多路复用（winit_drm/src/platform_impl/linux_kms/event_loop.rs），约 300 行
-- [ ] M4: 实现 KMS Window - 全屏 GBM surface + RawDisplayHandle/RawWindowHandle 返回 GBM 指针（winit_drm/src/platform_impl/linux_kms/window.rs + raw_handle.rs），约 280 行
-- [ ] M4: 实现 KMS 事件桥接 - libinput→xkb→winit WindowEvent 转换 + MonitorHandle（winit_drm/src/platform_impl/linux_kms/keyboard.rs + pointer.rs + monitor.rs），约 300 行
-- [ ] M4: 编写 headless 测试 - EventLoop mock 事件分发 + RawHandle 类型验证 + 事件转换完备性测试，约 250 行
-- [ ] M4: KVM 实机测试 - 冒烟 + 键盘/方向键/修饰键/指针端到端 + RawHandle 验证 + PPM 渲染验证（scripts/kvm_m4_test.sh，virsh input-send-event 注入）
+- [x] M4: 搭建 winit fork（winit_drm/）：build.rs cfg_aliases 新增 kms_platform + Cargo.toml kms feature + platform_impl/mod.rs 路由（2026-08-04 分支 drm_0803_m4，提交 be2e8e96）
+- [x] M4: 实现 KMS EventLoop - poll 驱动 DRM fd + libinput fd 多路复用（winit_drm/src/platform_impl/linux/linux_kms/event_loop.rs，提交 b25fe0b8）
+- [x] M4: 实现 KMS Window - 全屏 GBM surface + RawDisplayHandle/RawWindowHandle 返回 GBM 指针（winit_drm/src/platform_impl/linux/linux_kms/window.rs + raw_handle.rs，提交 be2e8e96）
+- [x] M4: 实现 KMS 事件桥接 - libinput→xkb→winit WindowEvent 转换 + MonitorHandle（winit_drm/src/platform_impl/linux/linux_kms/input.rs + monitor.rs，提交 be2e8e96 + b25fe0b8）
+- [x] M4: 编写 headless 测试 - EventLoop mock 事件分发 + RawHandle 类型验证 + 事件转换完备性测试（winit kms lib 23 测试 + alacritty_kms 89 测试，提交 b25fe0b8）
+- [x] M4: KVM 实机测试准备 - kms_m4_test 示例 + scripts/kvm_m4_test.sh（提交 10eb88c8，二进制 release 构建成功；实机执行待运行脚本）
+- [x] M4: 顺带修复 - issue_0803_m2 记录的 P0（DrmDevice O_NONBLOCK 非阻塞 receive_events）+ issue_0803_m2/m3 全部修复（提交 bdfa82a7）
+- [ ] M4: KVM 实机测试执行 - 运行 scripts/kvm_m4_test.sh，验证冒烟/键盘/方向键/修饰键/指针端到端 + RawHandle Gbm 断言（kms_m4_test 二进制已就绪）
 - [ ] M5: 配置 Cargo.toml drm feature + workspace patch + 条件编译放行（Cargo.toml + alacritty/Cargo.toml + main.rs），约 100 行
 - [ ] M5: 适配 alacritty 平台代码 - window.rs get_platform_window drm 分支 + mod.rs Display::new KMS 适配 + platform.rs EGL 路径（alacritty/src/display/ + renderer/），约 250 行
 - [ ] M5: 编写编译矩阵测试 - 验证 drm/x11/wayland/default 四种 feature 组合编译通过 + 条件编译完备性检查，约 200 行
