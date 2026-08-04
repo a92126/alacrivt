@@ -149,6 +149,11 @@ name = "run_on_demand"
 path = "examples/run_on_demand.rs"
 
 [[example]]
+name = "kms_m4_test"
+path = "examples/kms_m4_test.rs"
+required-features = ["kms"]
+
+[[example]]
 name = "window"
 path = "examples/window.rs"
 doc-scrape-examples = true
