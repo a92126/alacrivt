@@ -191,17 +191,23 @@ fn run() -> Result<(), String> {
     log::info!("[10] eglMakeCurrent");
     egl_surface.make_current(&context.handle()).map_err(|e| format!("eglMakeCurrent: {e}"))?;
 
-    // 11. 渲染：清屏为绿色，验证像素（在 swap 之前读取 back buffer）。
-    log::info!("[11] Rendering: clear to green + pixel verify");
-    egl_surface.clear(0.0, 1.0, 0.0, 1.0).map_err(|e| format!("glClear: {e}"))?;
+    // 11. 渲染：清屏为红色，验证像素（在 swap 之前读取 back buffer）。
+    //
+    // 使用红色 (255,0,0) 而非绿色，因为绿色在 RGB/BGR 两种通道序下对称，
+    // 无法检测通道序错误；红色能明确验证 RGB 通道顺序是否正确。
+    log::info!("[11] Rendering: clear to red + pixel verify");
+    egl_surface.clear(1.0, 0.0, 0.0, 1.0).map_err(|e| format!("glClear: {e}"))?;
 
     // 读取中心像素验证颜色。
     let pixel = egl_surface
         .read_pixel(width as u32 / 2, height as u32 / 2)
         .map_err(|e| format!("glReadPixels: {e}"))?;
-    log::info!("Center pixel after green clear: {pixel:?}");
-    if pixel[1] < 200 {
-        return Err(format!("expected green center pixel, got {pixel:?}"));
+    log::info!("Center pixel after red clear: {pixel:?}");
+    if pixel[0] < 200 {
+        return Err(format!("expected red center pixel, got {pixel:?}"));
+    }
+    if pixel[1] > 50 || pixel[2] > 50 {
+        return Err(format!("expected pure red (no green/blue), got {pixel:?}"));
     }
 
     // 12. 写入 PPM 供像素级验证。
