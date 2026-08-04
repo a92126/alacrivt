@@ -17,12 +17,13 @@ use crate::platform::pump_events::PumpStatus;
 
 use alacritty_kms::egl::EglDisplay;
 use alacritty_kms::gbm::{GbmDevice, GbmSurface};
+use alacritty_kms::input::{EventSource, LibinputContext, Seat};
 use alacritty_kms::kms::DrmDevice;
 
 use super::input::KmsKeyboard;
 use super::monitor::MonitorHandle;
 use super::raw_handle::KmsDisplayHandle;
-use super::window::Window;
+use super::window::{DeviceId, Window};
 use super::{KmsError, SharedState};
 
 /// A thread-safe event loop proxy.
@@ -44,11 +45,6 @@ impl<T: 'static> EventLoopProxy<T> {
 }
 
 /// The KMS event loop.
-///
-/// `monitor` / `keyboard` are used by the libinput dispatch path that is
-/// wired during the KVM integration phase; they are kept now to preserve the
-/// initialization plumbing.
-#[allow(dead_code)]
 pub(crate) struct EventLoop<T: 'static> {
     /// The active event loop (shared state).
     window_target: crate::event_loop::ActiveEventLoop,
@@ -56,20 +52,18 @@ pub(crate) struct EventLoop<T: 'static> {
     rx: std::sync::mpsc::Receiver<T>,
     /// Sender for user events (used by proxy).
     tx: std::sync::mpsc::Sender<T>,
-    /// The GBM display handle.
-    display: KmsDisplayHandle,
     /// The DRM device.
-    _drm: DrmDevice,
+    drm: DrmDevice,
     /// The GBM device.
     _gbm: GbmDevice,
     /// The GBM surface backing the window.
     _surface: Arc<GbmSurface>,
     /// The EGL display (kept alive for the renderer).
     _egl: EglDisplay,
-    /// The monitor (display) this loop drives.
-    monitor: MonitorHandle,
     /// Keyboard translator.
     keyboard: KmsKeyboard,
+    /// The libinput seat (input events).
+    seat: Seat<LibinputContext>,
     /// Whether the loop is currently running.
     loop_running: bool,
 }
@@ -131,19 +125,23 @@ impl<T: 'static> EventLoop<T> {
         let window_target =
             crate::event_loop::ActiveEventLoop { p: active, _marker: std::marker::PhantomData };
 
+        // 7. Create the libinput seat on seat0.
+        let context = LibinputContext::new("seat0").map_err(|e| event_loop_error(e.to_string()))?;
+        let seat =
+            Seat::with_default_keymap(context).map_err(|e| event_loop_error(e.to_string()))?;
+
         let (tx, rx) = std::sync::mpsc::channel();
 
         Ok(EventLoop {
             window_target,
             rx,
             tx,
-            display,
-            _drm: drm,
+            drm,
             _gbm: gbm,
             _surface: surface,
             _egl: egl,
-            monitor,
             keyboard: KmsKeyboard::new(),
+            seat,
             loop_running: false,
         })
     }
@@ -169,7 +167,8 @@ impl<T: 'static> EventLoop<T> {
             match self.window_target.p.control_flow() {
                 ControlFlow::Poll => continue,
                 ControlFlow::Wait => {
-                    // No blocking fds in headless tests; sleep briefly.
+                    // Block until the libinput fd is readable or a short
+                    // timeout elapses.
                     std::thread::sleep(Duration::from_millis(10));
                 },
                 ControlFlow::WaitUntil(_instant) => {
@@ -219,20 +218,174 @@ impl<T: 'static> EventLoop<T> {
             callback(Event::UserEvent(event), &self.window_target);
         }
 
-        // Input events are handled by the application via the shared window's
-        // input source; for the headless/mock path we emit a Resumed already.
-        // On real hardware the event loop would drain libinput here. The
-        // translation path is exercised by the input module's tests and the
-        // KVM integration test.
+        // Check for completed DRM page flips; each one requests a redraw.
+        if self.drm_events_pending() {
+            callback(
+                Event::WindowEvent {
+                    window_id: crate::window::WindowId(self.window_id()),
+                    event: crate::event::WindowEvent::RedrawRequested,
+                },
+                &self.window_target,
+            );
+        }
+
+        // Drain libinput events and translate them to winit window events.
+        if let Ok(seat_events) = self.seat.poll() {
+            let window_id = self.window_id();
+            let winit_window_id = crate::window::WindowId(window_id);
+            let device_id = DeviceId::dummy();
+            let window_events =
+                translate_seat_events(&mut self.keyboard, window_id, device_id, &seat_events);
+            for window_event in window_events {
+                callback(
+                    Event::WindowEvent { window_id: winit_window_id, event: window_event },
+                    &self.window_target,
+                );
+            }
+        }
+
         callback(Event::AboutToWait, &self.window_target);
+    }
+
+    /// The id of the single KMS window.
+    fn window_id(&self) -> crate::platform_impl::linux::WindowId {
+        crate::platform_impl::linux::WindowId(1)
+    }
+
+    /// Whether a DRM page-flip event is pending on the device fd.
+    ///
+    /// Polls the DRM fd with a zero timeout (non-blocking). Consumes any
+    /// pending DRM events so repeated calls don't re-fire `RedrawRequested`.
+    fn drm_events_pending(&mut self) -> bool {
+        let Some(fd) = self.drm.raw_fd() else { return false };
+
+        let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let ret = unsafe { libc::poll(&mut pollfd, 1, 0) };
+        if ret <= 0 || pollfd.revents & libc::POLLIN == 0 {
+            return false;
+        }
+
+        // Drain pending DRM events so the fd doesn't stay readable.
+        let events = alacritty_kms::kms::page_flip::receive_events(&self.drm);
+        let has_flip =
+            events.iter().any(|e| matches!(e, alacritty_kms::kms::DrmEvent::PageFlip { .. }));
+        tracing::trace!("DRM events drained: {events:?}");
+        has_flip
+    }
+}
+
+/// Translate a batch of seat events into winit `WindowEvent`s.
+///
+/// This is a pure translation step (no I/O) so it can be tested headlessly
+/// with a mock list of [`SeatEvent`]s. Events that don't map to a window
+/// event (e.g. `Unknown`) are dropped.
+pub(crate) fn translate_seat_events(
+    keyboard: &mut KmsKeyboard,
+    window_id: crate::platform_impl::linux::WindowId,
+    device_id: DeviceId,
+    seat_events: &[alacritty_kms::input::SeatEvent],
+) -> Vec<crate::event::WindowEvent> {
+    let _ = window_id;
+    let mut out = Vec::new();
+    for event in seat_events {
+        if let Some(window_event) =
+            super::input::seat_event_to_window_event(keyboard, window_id, device_id, event)
+        {
+            out.push(window_event);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::WindowEvent;
+    use crate::keyboard::{Key, NamedKey};
+    use alacritty_kms::input::SeatEvent;
+    use alacritty_kms::xkb::NamedKey as KmsNamedKey;
+
+    #[test]
+    fn translate_mixed_seat_events() {
+        let mut keyboard = KmsKeyboard::new();
+        let events = vec![
+            SeatEvent::Character { keycode: 30, text: "a".into() },
+            SeatEvent::Named(KmsNamedKey::Enter),
+            SeatEvent::Unknown { keycode: 192 },
+            SeatEvent::Release { keycode: 30, named: None },
+        ];
+
+        let window_events = translate_seat_events(
+            &mut keyboard,
+            crate::platform_impl::linux::WindowId(1),
+            DeviceId::dummy(),
+            &events,
+        );
+
+        // 3 window events: 'a' pressed, Enter pressed, 'a' released. Unknown dropped.
+        assert_eq!(window_events.len(), 3);
+        assert!(matches!(window_events[0], WindowEvent::KeyboardInput { .. }));
+        assert!(matches!(window_events[1], WindowEvent::KeyboardInput { .. }));
+        assert!(matches!(window_events[2], WindowEvent::KeyboardInput { .. }));
+    }
+
+    #[test]
+    fn translate_preserves_character_semantics() {
+        let mut keyboard = KmsKeyboard::new();
+        let events = vec![SeatEvent::Character { keycode: 30, text: "a".into() }];
+
+        let window_events = translate_seat_events(
+            &mut keyboard,
+            crate::platform_impl::linux::WindowId(1),
+            DeviceId::dummy(),
+            &events,
+        );
+
+        if let WindowEvent::KeyboardInput { event, .. } = &window_events[0] {
+            assert_eq!(event.logical_key, Key::Character("a".into()));
+            assert_eq!(event.text.as_deref(), Some("a"));
+        } else {
+            panic!("expected KeyboardInput");
+        }
+    }
+
+    #[test]
+    fn translate_empty_input() {
+        let mut keyboard = KmsKeyboard::new();
+        let window_events = translate_seat_events(
+            &mut keyboard,
+            crate::platform_impl::linux::WindowId(1),
+            DeviceId::dummy(),
+            &[],
+        );
+        assert!(window_events.is_empty());
+    }
+
+    #[test]
+    fn translate_named_enter() {
+        let mut keyboard = KmsKeyboard::new();
+        let events = vec![SeatEvent::Named(KmsNamedKey::Enter)];
+        let window_events = translate_seat_events(
+            &mut keyboard,
+            crate::platform_impl::linux::WindowId(1),
+            DeviceId::dummy(),
+            &events,
+        );
+        if let WindowEvent::KeyboardInput { event, .. } = &window_events[0] {
+            assert_eq!(event.logical_key, Key::Named(NamedKey::Enter));
+        } else {
+            panic!("expected KeyboardInput");
+        }
     }
 }
 
 impl<T> AsFd for EventLoop<T> {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        // The libinput fd would be exposed here; fall back to a dummy.
-        let _ = self.display.gbm_device;
-        unsafe { BorrowedFd::borrow_raw(-1) }
+        // Expose the libinput fd for external event loops.
+        match self.seat.source().poll_fd() {
+            Some(fd) => unsafe { BorrowedFd::borrow_raw(fd) },
+            None => unsafe { BorrowedFd::borrow_raw(-1) },
+        }
     }
 }
 

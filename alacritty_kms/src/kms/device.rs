@@ -80,6 +80,16 @@ impl DrmDevice {
         let owned_fd: OwnedFd = file.into();
         let card = Card(owned_fd);
 
+        // Set O_NONBLOCK so `receive_events` returns immediately when no
+        // events are pending instead of blocking the event loop. ioctls are
+        // unaffected by O_NONBLOCK.
+        let flags = unsafe { libc::fcntl(card.as_fd().as_raw_fd(), libc::F_GETFL) };
+        if flags >= 0 {
+            unsafe {
+                libc::fcntl(card.as_fd().as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+            };
+        }
+
         log::info!("Opened DRM device: {} (fd={})", config.path, card.as_fd().as_raw_fd());
 
         let mut device = DrmDevice { card: Some(card), is_master: false };

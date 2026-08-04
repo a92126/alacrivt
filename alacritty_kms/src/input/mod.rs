@@ -15,7 +15,7 @@ pub mod libinput;
 pub mod seat;
 
 pub use libinput::{EventSource, LibinputContext, LibinputSeat, SeatBackend};
-pub use seat::Seat;
+pub use seat::{Seat, SeatEvent};
 
 /// A key press/release event from a keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -403,4 +403,80 @@ mod tests {
             other => panic!("expected KeyboardInput, got {other:?}"),
         }
     }
+
+    #[test]
+    fn window_event_from_named() {
+        let mut kb = KmsKeyboard::new();
+        let event = SeatEvent::Named(KmsNamedKey::Enter);
+        let wev =
+            seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
+                .unwrap();
+        match wev {
+            WindowEvent::KeyboardInput { event, .. } => {
+                assert_eq!(event.logical_key, Key::Named(NamedKey::Enter));
+                assert_eq!(event.text, None);
+                assert_eq!(event.state, ElementState::Pressed);
+            },
+            other => panic!("expected KeyboardInput, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn window_event_from_release() {
+        let mut kb = KmsKeyboard::new();
+        let event = SeatEvent::Release { keycode: 28, named: Some(KmsNamedKey::Enter) };
+        let wev =
+            seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
+                .unwrap();
+        match wev {
+            WindowEvent::KeyboardInput { event, .. } => {
+                assert_eq!(event.logical_key, Key::Named(NamedKey::Enter));
+                assert_eq!(event.state, ElementState::Released);
+            },
+            other => panic!("expected KeyboardInput, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_events_are_dropped() {
+        let mut kb = KmsKeyboard::new();
+        let event = SeatEvent::Unknown { keycode: 192 };
+        let wev =
+            seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event);
+        assert!(wev.is_none());
+    }
+
+    #[test]
+    fn cursor_moved_event_builds_position() {
+        let wev = cursor_moved_event(DeviceId::dummy(), LinuxWindowId::dummy(), 640.0, 400.0);
+        match wev {
+            WindowEvent::CursorMoved { position, .. } => {
+                assert_eq!(position, PhysicalPosition::new(640.0, 400.0));
+            },
+            other => panic!("expected CursorMoved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn physical_key_mapping_breadth() {
+        let kb = KmsKeyboard::new();
+        // Common evdev keycodes map to the expected winit KeyCode.
+        assert_eq!(kb.physical_key(30), PhysicalKey::Code(KeyCode::KeyA));
+        assert_eq!(kb.physical_key(28), PhysicalKey::Code(KeyCode::Enter));
+        assert_eq!(kb.physical_key(2), PhysicalKey::Code(KeyCode::Digit1));
+        assert_eq!(kb.physical_key(57), PhysicalKey::Code(KeyCode::Space));
+        assert_eq!(kb.physical_key(103), PhysicalKey::Code(KeyCode::ArrowUp));
+        // Unmapped keycodes fall back to Unidentified.
+        assert!(matches!(kb.physical_key(999), PhysicalKey::Unidentified(_)));
+    }
+
+    #[test]
+    fn character_with_control_keycode() {
+        // Ctrl+C: seat produces the ETX control character with the 'c' keycode.
+        let mut kb = KmsKeyboard::new();
+        let event = SeatEvent::Character { keycode: 46, text: "\u{3}".into() };
+        let translated = kb.translate(&event).unwrap();
+        assert_eq!(translated.logical_key, Key::Character("\u{3}".into()));
+        assert_eq!(translated.physical_key, PhysicalKey::Code(KeyCode::KeyC));
+    }
 }

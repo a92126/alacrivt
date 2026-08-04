@@ -45,3 +45,63 @@ pub(crate) unsafe fn raw_window_handle(
     let gbm_surface = NonNull::new(surface).expect("GBM surface pointer must not be null");
     raw_window_handle::GbmWindowHandle::new(gbm_surface).into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sentinel object whose address stands in for a GBM device/surface.
+    #[derive(Debug)]
+    struct FakeGbm {
+        marker: u64,
+    }
+
+    #[test]
+    fn raw_display_handle_is_gbm_type() {
+        let fake = FakeGbm { marker: 0xDEAD_BEEF };
+        let ptr = NonNull::from(&fake).cast::<std::ffi::c_void>();
+        let display = KmsDisplayHandle { gbm_device: ptr };
+
+        let raw = raw_display_handle(&display);
+        match raw {
+            raw_window_handle::RawDisplayHandle::Gbm(handle) => {
+                assert_eq!(handle.gbm_device, ptr);
+            },
+            other => panic!("expected Gbm display handle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_window_handle_is_gbm_type() {
+        let fake = FakeGbm { marker: 0xC0FFEE };
+        let ptr = NonNull::from(&fake).cast::<std::ffi::c_void>();
+
+        // SAFETY: fake lives for the duration of this test.
+        let raw = unsafe { raw_window_handle(ptr.as_ptr()) };
+        match raw {
+            raw_window_handle::RawWindowHandle::Gbm(handle) => {
+                assert_eq!(handle.gbm_surface, ptr);
+            },
+            other => panic!("expected Gbm window handle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn display_handle_new_rejects_null() {
+        // SAFETY: a null pointer is rejected, no dereference happens.
+        assert!(unsafe { KmsDisplayHandle::new(std::ptr::null_mut()) }.is_none());
+    }
+
+    #[test]
+    fn raw_handles_are_copy() {
+        // winit/glutin pass handles around by value; they must be Copy.
+        let fake = FakeGbm { marker: 0xABAD_1DEA };
+        let ptr = NonNull::from(&fake).cast::<std::ffi::c_void>();
+        let display = KmsDisplayHandle { gbm_device: ptr };
+
+        let a = raw_display_handle(&display);
+        let b = a;
+        assert!(matches!(a, raw_window_handle::RawDisplayHandle::Gbm(_)));
+        assert!(matches!(b, raw_window_handle::RawDisplayHandle::Gbm(_)));
+    }
+}
