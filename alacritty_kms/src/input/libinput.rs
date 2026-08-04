@@ -4,6 +4,11 @@
 //! The raw libinput events are translated into the crate's [`InputEvent`]
 //! type. Dispatch is abstracted behind the [`EventSource`] trait so the
 //! keyboard event distribution logic can be tested headlessly.
+//!
+//! The libinput lifecycle (seat assignment, suspend/resume, event iteration)
+//! is abstracted behind the [`SeatBackend`] trait. The production backend
+//! wraps `libinput`; a mock backend allows headless tests of the seat
+//! assignment error paths and event dispatch.
 
 use crate::error::{Error, Result};
 
@@ -28,6 +33,37 @@ pub trait EventSource {
 
     /// The file descriptor to poll for readiness (libinput fd).
     fn poll_fd(&self) -> Option<i32>;
+}
+
+/// Low-level libinput lifecycle + event iteration.
+///
+/// Abstracted so seat assignment, suspend/resume and event dispatch can be
+/// mocked in headless tests. The production implementation wraps the real
+/// `Libinput`.
+///
+/// `Result<(), ()>` mirrors the libinput API's seat-assignment return type.
+#[allow(clippy::result_unit_err)]
+pub trait SeatBackend {
+    /// Assign the context to the given seat.
+    fn assign_seat(&mut self, seat: &str) -> std::result::Result<(), ()>;
+
+    /// Suspend the context (e.g. session deactivated).
+    fn suspend(&mut self);
+
+    /// Resume the context (e.g. session re-activated).
+    fn resume(&mut self) -> std::result::Result<(), ()>;
+
+    /// Dispatch pending events from the kernel.
+    fn dispatch(&mut self) -> std::io::Result<()>;
+
+    /// The file descriptor to poll for readiness.
+    fn poll_fd(&self) -> i32;
+
+    /// Iterate the currently pending keyboard events.
+    ///
+    /// The backend translates its raw events into [`InputEvent`]s. Called
+    /// after [`dispatch`](Self::dispatch).
+    fn keyboard_events(&mut self) -> Vec<InputEvent>;
 }
 
 /// The libinput `LibinputInterface` implementation using the crate's udev.
@@ -55,60 +91,42 @@ impl LibinputInterface for UdevInterface {
     }
 }
 
-/// An owned libinput context bound to a seat.
-pub struct LibinputContext {
+/// Production libinput backend wrapping the real `Libinput`.
+pub struct LibinputSeat {
     /// The underlying libinput context.
-    context: Libinput,
+    libinput: Libinput,
 }
 
-impl LibinputContext {
-    /// Create a libinput context via udev and assign it to `seat`.
-    pub fn new(seat: &str) -> Result<Self> {
-        let mut context = Libinput::new_with_udev(UdevInterface);
-
-        context.udev_assign_seat(seat).map_err(|_| {
-            log::error!("Failed to assign libinput to seat {seat}");
-            Error::LibinputInitFailed(format!("udev_assign_seat({seat}) failed"))
-        })?;
-
-        log::info!("Created libinput context on seat {seat}");
-
-        Ok(LibinputContext { context })
-    }
-
-    /// Dispatch pending events from the kernel.
-    ///
-    /// This must be called whenever the libinput fd becomes readable.
-    pub fn dispatch(&mut self) -> Result<()> {
-        self.context.dispatch().map_err(|e| {
-            log::error!("libinput dispatch failed: {e}");
-            Error::LibinputInitFailed(format!("libinput dispatch: {e}"))
-        })
-    }
-
-    /// Suspend the context (e.g. when the session is deactivated).
-    pub fn suspend(&mut self) {
-        self.context.suspend();
-        log::debug!("Suspended libinput context");
-    }
-
-    /// Resume the context (e.g. when the session is re-activated).
-    pub fn resume(&mut self) -> Result<()> {
-        self.context
-            .resume()
-            .map_err(|_| Error::LibinputInitFailed("libinput resume failed".into()))?;
-        log::debug!("Resumed libinput context");
-        Ok(())
+impl LibinputSeat {
+    fn new() -> Self {
+        LibinputSeat { libinput: Libinput::new_with_udev(UdevInterface) }
     }
 }
 
-impl EventSource for LibinputContext {
-    fn keyboard_events(&mut self) -> Result<Vec<InputEvent>> {
-        self.dispatch()?;
+impl SeatBackend for LibinputSeat {
+    fn assign_seat(&mut self, seat: &str) -> std::result::Result<(), ()> {
+        self.libinput.udev_assign_seat(seat)
+    }
 
+    fn suspend(&mut self) {
+        self.libinput.suspend();
+    }
+
+    fn resume(&mut self) -> std::result::Result<(), ()> {
+        self.libinput.resume()
+    }
+
+    fn dispatch(&mut self) -> std::io::Result<()> {
+        self.libinput.dispatch()
+    }
+
+    fn poll_fd(&self) -> i32 {
+        self.libinput.as_raw_fd()
+    }
+
+    fn keyboard_events(&mut self) -> Vec<InputEvent> {
         let mut events = Vec::new();
-        // The context is an iterator of raw events.
-        for event in &mut self.context {
+        for event in &mut self.libinput {
             if let Event::Keyboard(kbd) = event {
                 events.push(InputEvent {
                     keycode: kbd.key(),
@@ -119,17 +137,111 @@ impl EventSource for LibinputContext {
                 });
             }
         }
-
-        Ok(events)
-    }
-
-    fn poll_fd(&self) -> Option<i32> {
-        Some(self.context.as_raw_fd())
+        events
     }
 }
 
-impl std::fmt::Debug for LibinputContext {
+/// An owned libinput context bound to a seat.
+pub struct LibinputContext<B: SeatBackend = LibinputSeat> {
+    /// The libinput backend (real or mock).
+    backend: B,
+    /// The seat this context is bound to.
+    seat: String,
+    /// Whether the context is currently suspended.
+    suspended: bool,
+}
+
+impl LibinputContext {
+    /// Create a libinput context via udev and assign it to `seat`.
+    pub fn new(seat: &str) -> Result<Self> {
+        let mut backend = LibinputSeat::new();
+
+        backend.assign_seat(seat).map_err(|_| {
+            log::error!("Failed to assign libinput to seat {seat}");
+            Error::LibinputInitFailed(format!("udev_assign_seat({seat}) failed"))
+        })?;
+
+        log::info!("Created libinput context on seat {seat}");
+
+        Ok(LibinputContext { backend, seat: seat.into(), suspended: false })
+    }
+}
+
+impl<B: SeatBackend> LibinputContext<B> {
+    /// Create a context bound to an injected backend (used by tests).
+    pub fn with_backend(seat: &str, backend: B) -> Result<Self> {
+        let mut context = LibinputContext { backend, seat: seat.into(), suspended: false };
+        context.backend.assign_seat(&context.seat).map_err(|_| {
+            log::error!("Failed to assign libinput to seat {}", context.seat);
+            Error::LibinputInitFailed(format!("udev_assign_seat({}) failed", context.seat))
+        })?;
+        Ok(context)
+    }
+
+    /// Dispatch pending events from the kernel.
+    ///
+    /// This must be called whenever the libinput fd becomes readable.
+    pub fn dispatch(&mut self) -> Result<()> {
+        self.backend.dispatch().map_err(|e| {
+            log::error!("libinput dispatch failed: {e}");
+            Error::LibinputInitFailed(format!("libinput dispatch: {e}"))
+        })
+    }
+
+    /// Suspend the context (e.g. when the session is deactivated).
+    pub fn suspend(&mut self) {
+        self.backend.suspend();
+        self.suspended = true;
+        log::debug!("Suspended libinput context");
+    }
+
+    /// Resume the context (e.g. when the session is re-activated).
+    pub fn resume(&mut self) -> Result<()> {
+        self.backend
+            .resume()
+            .map_err(|_| Error::LibinputInitFailed("libinput resume failed".into()))?;
+        self.suspended = false;
+        log::debug!("Resumed libinput context");
+        Ok(())
+    }
+
+    /// Whether the context is currently suspended.
+    pub fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
+    /// The seat this context is bound to.
+    pub fn seat(&self) -> &str {
+        &self.seat
+    }
+
+    /// Access the underlying backend.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// Mutable access to the underlying backend.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+}
+
+impl<B: SeatBackend> EventSource for LibinputContext<B> {
+    fn keyboard_events(&mut self) -> Result<Vec<InputEvent>> {
+        self.dispatch()?;
+        Ok(self.backend.keyboard_events())
+    }
+
+    fn poll_fd(&self) -> Option<i32> {
+        Some(self.backend.poll_fd())
+    }
+}
+
+impl<B: SeatBackend> std::fmt::Debug for LibinputContext<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LibinputContext").finish_non_exhaustive()
+        f.debug_struct("LibinputContext")
+            .field("seat", &self.seat)
+            .field("suspended", &self.suspended)
+            .finish()
     }
 }

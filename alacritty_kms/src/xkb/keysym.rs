@@ -223,6 +223,26 @@ mod range {
     pub const KEY_Menu: u32 = 0xff67;
     pub const KEY_Space: u32 = 0x0020;
     pub const KEY_ISO_Level3_Shift: u32 = 0xfe03; // AltGr
+    pub const KEY_KP_Enter: u32 = 0xff8d;
+    pub const KEY_KP_Home: u32 = 0xff95;
+    pub const KEY_KP_Left: u32 = 0xff96;
+    pub const KEY_KP_Up: u32 = 0xff97;
+    pub const KEY_KP_Right: u32 = 0xff98;
+    pub const KEY_KP_Down: u32 = 0xff99;
+    pub const KEY_KP_Prior: u32 = 0xff9a; // KP PageUp
+    pub const KEY_KP_Next: u32 = 0xff9b; // KP PageDown
+    pub const KEY_KP_End: u32 = 0xff9c;
+    pub const KEY_KP_Insert: u32 = 0xff9e;
+    pub const KEY_KP_Delete: u32 = 0xff9f;
+    pub const KEY_XF86_AudioLowerVolume: u32 = 0x1008ff11;
+    pub const KEY_XF86_AudioMute: u32 = 0x1008ff12;
+    pub const KEY_XF86_AudioRaiseVolume: u32 = 0x1008ff13;
+    pub const KEY_XF86_AudioPlay: u32 = 0x1008ff14;
+    pub const KEY_XF86_AudioStop: u32 = 0x1008ff15;
+    pub const KEY_XF86_AudioPrev: u32 = 0x1008ff16;
+    pub const KEY_XF86_AudioNext: u32 = 0x1008ff17;
+    pub const KEY_XF86_AudioRewind: u32 = 0x1008ff18;
+    pub const KEY_XF86_AudioForward: u32 = 0x1008ff19;
 }
 
 /// Map an XKB Keysym to a [`NamedKey`], or `None` if it's a character key.
@@ -259,13 +279,35 @@ pub fn keysym_to_named(sym: Keysym) -> Option<NamedKey> {
         KEY_Menu => NamedKey::ContextMenu,
         KEY_Space => NamedKey::Space,
         KEY_ISO_Level3_Shift => NamedKey::AltGraph,
+        // Keypad navigation keys (mapped to their main-key equivalents).
+        KEY_KP_Enter => NamedKey::Enter,
+        KEY_KP_Home => NamedKey::Home,
+        KEY_KP_Left => NamedKey::ArrowLeft,
+        KEY_KP_Up => NamedKey::ArrowUp,
+        KEY_KP_Right => NamedKey::ArrowRight,
+        KEY_KP_Down => NamedKey::ArrowDown,
+        KEY_KP_Prior => NamedKey::PageUp,
+        KEY_KP_Next => NamedKey::PageDown,
+        KEY_KP_End => NamedKey::End,
+        KEY_KP_Insert => NamedKey::Insert,
+        KEY_KP_Delete => NamedKey::Delete,
+        // Media / volume keys.
+        KEY_XF86_AudioLowerVolume => NamedKey::AudioVolumeDown,
+        KEY_XF86_AudioMute => NamedKey::AudioVolumeMute,
+        KEY_XF86_AudioRaiseVolume => NamedKey::AudioVolumeUp,
+        KEY_XF86_AudioPlay => NamedKey::MediaPlay,
+        KEY_XF86_AudioStop => NamedKey::MediaStop,
+        KEY_XF86_AudioPrev => NamedKey::MediaAudioPrev,
+        KEY_XF86_AudioNext => NamedKey::MediaAudioNext,
+        KEY_XF86_AudioRewind => NamedKey::MediaRewind,
+        KEY_XF86_AudioForward => NamedKey::MediaFastForward,
         _ if (0xff00..0xff12).contains(&raw) => {
             // Function keys F1..F19 (0xffbe..0xffd0) are handled below;
             // 0xff00-0xff12 are miscellaneous named keys we don't map yet.
             return None;
         },
-        _ if (0xffbe..=0xffd8).contains(&raw) => {
-            // F1 = 0xffbe, F20 = 0xffd1. Map the full F1..F40 range.
+        _ if (0xffbe..=0xffe0).contains(&raw) => {
+            // XKB defines F1 = 0xffbe .. F35 = 0xffe0.
             let index = (raw - 0xffbe) as u8;
             function_key(index)?
         },
@@ -273,7 +315,10 @@ pub fn keysym_to_named(sym: Keysym) -> Option<NamedKey> {
     })
 }
 
-/// Construct the [`NamedKey::F1`]..[`NamedKey::F40`] variant by index.
+/// Construct the [`NamedKey::F1`]..[`NamedKey::F35`] variant by index.
+///
+/// XKB only defines F1..=F35 keysyms (0xffbe..=0xffe0), so F36..F40 are
+/// unreachable and remain unmapped.
 fn function_key(index: u8) -> Option<NamedKey> {
     Some(match index {
         0 => NamedKey::F1,
@@ -300,6 +345,17 @@ fn function_key(index: u8) -> Option<NamedKey> {
         21 => NamedKey::F22,
         22 => NamedKey::F23,
         23 => NamedKey::F24,
+        24 => NamedKey::F25,
+        25 => NamedKey::F26,
+        26 => NamedKey::F27,
+        27 => NamedKey::F28,
+        28 => NamedKey::F29,
+        29 => NamedKey::F30,
+        30 => NamedKey::F31,
+        31 => NamedKey::F32,
+        32 => NamedKey::F33,
+        33 => NamedKey::F34,
+        34 => NamedKey::F35,
         _ => return None,
     })
 }
@@ -355,6 +411,60 @@ mod tests {
         assert_eq!(keysym_to_named(sym(0xffbe)), Some(NamedKey::F1));
         assert_eq!(keysym_to_named(sym(0xffc9)), Some(NamedKey::F12));
         assert_eq!(keysym_to_named(sym(0xffd0)), Some(NamedKey::F19));
+    }
+
+    #[test]
+    fn function_keys_full_range() {
+        // XKB defines F1 (0xffbe) .. F35 (0xffe0).
+        for index in 0..35u8 {
+            let raw = 0xffbe + index as u32;
+            let expected = function_key(index);
+            assert_eq!(keysym_to_named(sym(raw)), expected, "F{} keysym {raw:#x}", index + 1);
+        }
+        // F36+ has no XKB keysym; a raw value past F35 (0xffe0) that isn't a
+        // defined modifier/media key is unmapped. 0xffe1 is Shift_L, so use a
+        // value with no mapping instead.
+        assert_eq!(keysym_to_named(sym(0xffe6)), None); // XK_ISO_Level3_Latch
+    }
+
+    #[test]
+    fn function_key_returns_none_out_of_range() {
+        assert_eq!(function_key(35), None);
+        assert_eq!(function_key(200), None);
+    }
+
+    #[test]
+    fn keypad_navigation_keys() {
+        assert_eq!(keysym_to_named(sym(0xff8d)), Some(NamedKey::Enter)); // KP_Enter
+        assert_eq!(keysym_to_named(sym(0xff95)), Some(NamedKey::Home)); // KP_Home
+        assert_eq!(keysym_to_named(sym(0xff96)), Some(NamedKey::ArrowLeft)); // KP_Left
+        assert_eq!(keysym_to_named(sym(0xff97)), Some(NamedKey::ArrowUp)); // KP_Up
+        assert_eq!(keysym_to_named(sym(0xff98)), Some(NamedKey::ArrowRight)); // KP_Right
+        assert_eq!(keysym_to_named(sym(0xff99)), Some(NamedKey::ArrowDown)); // KP_Down
+        assert_eq!(keysym_to_named(sym(0xff9a)), Some(NamedKey::PageUp)); // KP_Prior
+        assert_eq!(keysym_to_named(sym(0xff9b)), Some(NamedKey::PageDown)); // KP_Next
+        assert_eq!(keysym_to_named(sym(0xff9c)), Some(NamedKey::End)); // KP_End
+        assert_eq!(keysym_to_named(sym(0xff9e)), Some(NamedKey::Insert)); // KP_Insert
+        assert_eq!(keysym_to_named(sym(0xff9f)), Some(NamedKey::Delete)); // KP_Delete
+    }
+
+    #[test]
+    fn media_keys() {
+        assert_eq!(keysym_to_named(sym(0x1008ff11)), Some(NamedKey::AudioVolumeDown));
+        assert_eq!(keysym_to_named(sym(0x1008ff12)), Some(NamedKey::AudioVolumeMute));
+        assert_eq!(keysym_to_named(sym(0x1008ff13)), Some(NamedKey::AudioVolumeUp));
+        assert_eq!(keysym_to_named(sym(0x1008ff14)), Some(NamedKey::MediaPlay));
+        assert_eq!(keysym_to_named(sym(0x1008ff15)), Some(NamedKey::MediaStop));
+        assert_eq!(keysym_to_named(sym(0x1008ff16)), Some(NamedKey::MediaAudioPrev));
+        assert_eq!(keysym_to_named(sym(0x1008ff17)), Some(NamedKey::MediaAudioNext));
+        assert_eq!(keysym_to_named(sym(0x1008ff18)), Some(NamedKey::MediaRewind));
+        assert_eq!(keysym_to_named(sym(0x1008ff19)), Some(NamedKey::MediaFastForward));
+    }
+
+    #[test]
+    fn kp_begin_remains_unmapped() {
+        // KP_Begin (0xff9d) has no natural NamedKey counterpart.
+        assert_eq!(keysym_to_named(sym(0xff9d)), None);
     }
 
     #[test]

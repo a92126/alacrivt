@@ -16,6 +16,8 @@ pub enum SeatEvent {
     Character(String),
     /// A non-character key was pressed (arrows, Enter, Backspace, ...).
     Named(crate::xkb::NamedKey),
+    /// An unmapped key was pressed (F25+, media keys, ...).
+    Unknown { keycode: u32 },
     /// A key was released (keycode + whether it's a named key).
     Release { keycode: u32, named: Option<crate::xkb::NamedKey> },
 }
@@ -77,8 +79,11 @@ impl<E: EventSource> Seat<E> {
                     return SeatEvent::Character(utf8);
                 }
 
+                // No character and no named key: the key is unmapped. Report it
+                // distinctly instead of faking a key (previously Space), so
+                // callers can decide to ignore it.
                 log::debug!("Unmapped keycode {} keysym {:?}", event.keycode, keysym);
-                SeatEvent::Named(crate::xkb::NamedKey::Space)
+                SeatEvent::Unknown { keycode: event.keycode }
             },
             KeyState::Released => {
                 self.xkb.update_key(event.keycode, crate::xkb::KeyDirection::Released);

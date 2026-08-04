@@ -174,9 +174,19 @@ mod tests {
         let mut state = setup();
         press(&mut state, 29); // KEY_LEFTCTRL
         assert!(state.ctrl_active());
-        // 'c' is KEY_C=46; utf8 under ctrl is typically a control char.
-        let utf8 = state.key_utf8(46);
-        assert!(utf8.is_empty() || utf8.as_bytes() == [3]);
+        // Ctrl+C produces the ETX control character (0x03) deterministically.
+        assert_eq!(state.key_utf8(46), "\u{3}");
+        // The keysym under Ctrl is still 'c'.
+        assert_eq!(state.key_keysym(46).raw(), 0x63);
+        release(&mut state, 29);
+    }
+
+    #[test]
+    fn ctrl_deterministic_outputs() {
+        let mut state = setup();
+        press(&mut state, 29); // KEY_LEFTCTRL
+        assert_eq!(state.key_utf8(32), "\u{4}"); // Ctrl+D -> EOT
+        assert_eq!(state.key_utf8(47), "\u{16}"); // Ctrl+V -> SYN
         release(&mut state, 29);
     }
 
@@ -201,5 +211,45 @@ mod tests {
         assert!(state.shift_active());
         release(&mut state, 42);
         assert!(!state.shift_active());
+    }
+
+    /// Create a state bound to the `us(intl)` layout (has dead keys).
+    fn setup_intl() -> XkbState {
+        let keymap = crate::xkb::XkbKeymap::new(&crate::xkb::XkbKeymapConfig {
+            layout: "us".into(),
+            variant: "intl".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        XkbState::new(&keymap).unwrap()
+    }
+
+    #[test]
+    fn dead_acute_is_detected_in_intl_layout() {
+        let mut state = setup_intl();
+        // KEY_APOSTROPHE (40) is dead acute in us(intl).
+        press(&mut state, 40);
+        // A dead key produces no character but a dead keysym.
+        assert_eq!(state.key_utf8(40), "");
+        assert_eq!(state.key_keysym(40).raw(), 0xfe51); // XK_dead_acute
+        release(&mut state, 40);
+    }
+
+    #[test]
+    fn dead_grave_is_detected_in_intl_layout() {
+        let mut state = setup_intl();
+        // KEY_GRAVE (41) is dead grave in us(intl).
+        press(&mut state, 41);
+        assert_eq!(state.key_utf8(41), "");
+        assert_eq!(state.key_keysym(41).raw(), 0xfe50); // XK_dead_grave
+        release(&mut state, 41);
+    }
+
+    #[test]
+    fn intl_layout_still_types_plain_letters() {
+        let mut state = setup_intl();
+        press(&mut state, 30); // 'a'
+        assert_eq!(state.key_utf8(30), "a");
+        release(&mut state, 30);
     }
 }
