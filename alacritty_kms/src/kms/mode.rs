@@ -4,7 +4,7 @@
 ///
 /// This is a plain-data snapshot of a DRM mode. It does not hold kernel
 /// resources and can be freely copied and compared.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModeInfo {
     /// Width in pixels.
     pub width: u16,

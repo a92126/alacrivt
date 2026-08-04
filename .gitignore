@@ -1,2 +1,5 @@
 target
 transfer
+winit_drm/target
+winit_drm/.cargo*
+winit_drm/Cargo.lock
