@@ -7,12 +7,12 @@
 //!
 //! ## Architecture
 //!
-//! - [`EventLoop`] owns the DRM device, GBM device and libinput context, and
-//!   polls the DRM + libinput fds.
-//! - [`Window`] wraps a fullscreen GBM surface and exposes it via
-//!   `RawWindowHandle::Gbm` / `RawDisplayHandle::Gbm` for glutin's EGL path.
-//! - Keyboard/pointer events from libinput are translated to winit's
-//!   `WindowEvent` types via [`crate::platform_impl::linux::linux_kms::input`].
+//! - [`EventLoop`] owns the DRM device, GBM device and libinput context, and polls the DRM +
+//!   libinput fds.
+//! - [`Window`] wraps a fullscreen GBM surface and exposes it via `RawWindowHandle::Gbm` /
+//!   `RawDisplayHandle::Gbm` for glutin's EGL path.
+//! - Keyboard/pointer events from libinput are translated to winit's `WindowEvent` types via
+//!   [`crate::platform_impl::linux::linux_kms::input`].
 //!
 //! ## Testing
 //!
@@ -57,9 +57,8 @@ impl From<alacritty_kms::Error> for KmsError {
 
 /// Build a winit `EventLoopError::Os` from a KMS error message.
 pub(crate) fn event_loop_error(msg: impl Into<String>) -> crate::error::EventLoopError {
-    let os_error = crate::platform_impl::linux::OsError::KmsError(Arc::new(KmsError::Message(
-        msg.into(),
-    )));
+    let os_error =
+        crate::platform_impl::linux::OsError::KmsError(Arc::new(KmsError::Message(msg.into())));
     crate::error::EventLoopError::Os(os_error!(os_error))
 }
 

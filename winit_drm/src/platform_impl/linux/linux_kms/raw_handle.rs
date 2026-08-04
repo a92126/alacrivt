@@ -29,7 +29,9 @@ impl KmsDisplayHandle {
 }
 
 /// Construct the rwh `RawDisplayHandle` for the KMS backend.
-pub(crate) fn raw_display_handle(display: &KmsDisplayHandle) -> raw_window_handle::RawDisplayHandle {
+pub(crate) fn raw_display_handle(
+    display: &KmsDisplayHandle,
+) -> raw_window_handle::RawDisplayHandle {
     raw_window_handle::GbmDisplayHandle::new(display.gbm_device).into()
 }
 

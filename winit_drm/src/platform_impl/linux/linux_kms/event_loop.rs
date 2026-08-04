@@ -12,9 +12,7 @@ use std::time::Duration;
 
 use crate::error::EventLoopError;
 use crate::event::Event;
-use crate::event_loop::{
-    ActiveEventLoop as RootELW, ControlFlow, DeviceEvents, EventLoopClosed,
-};
+use crate::event_loop::{ActiveEventLoop as RootELW, ControlFlow, DeviceEvents, EventLoopClosed};
 use crate::platform::pump_events::PumpStatus;
 
 use alacritty_kms::egl::EglDisplay;
@@ -46,6 +44,11 @@ impl<T: 'static> EventLoopProxy<T> {
 }
 
 /// The KMS event loop.
+///
+/// `monitor` / `keyboard` are used by the libinput dispatch path that is
+/// wired during the KVM integration phase; they are kept now to preserve the
+/// initialization plumbing.
+#[allow(dead_code)]
 pub(crate) struct EventLoop<T: 'static> {
     /// The active event loop (shared state).
     window_target: crate::event_loop::ActiveEventLoop,
@@ -89,20 +92,16 @@ impl<T: 'static> EventLoop<T> {
         }
         // SAFETY: dup_fd is a valid, owned fd.
         let gbm_fd = unsafe { std::os::unix::io::OwnedFd::from_raw_fd(dup_fd) };
-        let gbm = GbmDevice::from_fd(gbm_fd)
-            .map_err(|e| event_loop_error(e.to_string()))?;
+        let gbm = GbmDevice::from_fd(gbm_fd).map_err(|e| event_loop_error(e.to_string()))?;
 
         // 3. Find the connected connector and its mode.
-        let connectors = drm
-            .enumerate_connectors()
-            .map_err(|e| event_loop_error(e.to_string()))?;
+        let connectors = drm.enumerate_connectors().map_err(|e| event_loop_error(e.to_string()))?;
         let connector = connectors
             .iter()
             .find(|c| c.connected)
             .ok_or_else(|| event_loop_error("no connected connector"))?;
-        let mode = connector
-            .preferred_mode()
-            .ok_or_else(|| event_loop_error("no preferred mode"))?;
+        let mode =
+            connector.preferred_mode().ok_or_else(|| event_loop_error("no preferred mode"))?;
         let (width, height) = (mode.width as u32, mode.height as u32);
         let monitor = MonitorHandle::new(connector.clone());
 
@@ -118,24 +117,19 @@ impl<T: 'static> EventLoop<T> {
         // 6. Build the display handle and shared state.
         let display = unsafe { KmsDisplayHandle::new(gbm.raw_device_ptr()) }
             .ok_or_else(|| event_loop_error("null GBM device pointer"))?;
-        let window = Arc::new(Window::from_surface(surface.clone(), display.clone(), monitor.clone()));
+        let window =
+            Arc::new(Window::from_surface(surface.clone(), display.clone(), monitor.clone()));
 
-        let shared = SharedState {
-            display: display.clone(),
-            window: window.clone(),
-        };
+        let shared = SharedState { display: display.clone(), window: window.clone() };
 
         let active = super::ActiveEventLoop {
             shared: RefCell::new(Some(shared)),
             control_flow: RefCell::new(ControlFlow::Wait),
             exit: RefCell::new(None),
-            window_id: crate::platform_impl::linux::WindowId(1),
         };
         let active = crate::platform_impl::linux::ActiveEventLoop::Kms(active);
-        let window_target = crate::event_loop::ActiveEventLoop {
-            p: active,
-            _marker: std::marker::PhantomData,
-        };
+        let window_target =
+            crate::event_loop::ActiveEventLoop { p: active, _marker: std::marker::PhantomData };
 
         let (tx, rx) = std::sync::mpsc::channel();
 
@@ -168,10 +162,7 @@ impl<T: 'static> EventLoop<T> {
     {
         self.loop_running = true;
         self.window_target.p.set_control_flow(ControlFlow::Wait);
-        callback(
-            Event::Resumed,
-            &self.window_target,
-        );
+        callback(Event::Resumed, &self.window_target);
         while !self.window_target.p.exiting() {
             // Poll for libinput / user events with a short timeout.
             self.poll_once(&mut callback);
@@ -191,7 +182,11 @@ impl<T: 'static> EventLoop<T> {
         Ok(())
     }
 
-    pub(crate) fn pump_events<F>(&mut self, timeout: Option<Duration>, mut callback: F) -> PumpStatus
+    pub(crate) fn pump_events<F>(
+        &mut self,
+        timeout: Option<Duration>,
+        mut callback: F,
+    ) -> PumpStatus
     where
         F: FnMut(Event<T>, &RootELW),
     {
@@ -248,6 +243,11 @@ impl<T> AsRawFd for EventLoop<T> {
 }
 
 /// The active (running) event loop for the KMS backend.
+///
+/// `create_window` is part of the winit ActiveEventLoop API surface; window
+/// creation currently flows through `Window::new`, so it is kept for API
+/// completeness.
+#[allow(dead_code)]
 pub(crate) struct ActiveEventLoop {
     /// Shared state (window + display handle).
     pub(crate) shared: RefCell<Option<SharedState>>,
@@ -255,8 +255,6 @@ pub(crate) struct ActiveEventLoop {
     control_flow: RefCell<ControlFlow>,
     /// The exit code, if the loop was asked to exit.
     exit: RefCell<Option<i32>>,
-    /// The window id.
-    window_id: crate::platform_impl::linux::WindowId,
 }
 
 impl ActiveEventLoop {
@@ -269,14 +267,15 @@ impl ActiveEventLoop {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn create_window(
         &self,
         _attribs: crate::window::WindowAttributes,
     ) -> Result<super::Window, crate::error::OsError> {
         let shared = self.shared.borrow().as_ref().cloned().ok_or_else(|| {
-            os_error!(crate::platform_impl::linux::OsError::KmsError(Arc::new(
-                KmsError::Message("event loop not initialized".into())
-            )))
+            os_error!(crate::platform_impl::linux::OsError::KmsError(Arc::new(KmsError::Message(
+                "event loop not initialized".into()
+            ))))
         })?;
         Ok(shared.window.as_ref().clone())
     }
@@ -338,17 +337,16 @@ impl ActiveEventLoop {
         *self.exit.borrow()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn owned_display_handle(&self) -> crate::platform_impl::linux::OwnedDisplayHandle {
-        crate::platform_impl::linux::OwnedDisplayHandle::Kms(
-            super::raw_handle::KmsDisplayHandle {
-                gbm_device: self
-                    .shared
-                    .borrow()
-                    .as_ref()
-                    .map(|s| s.display.gbm_device)
-                    .unwrap_or(std::ptr::NonNull::dangling()),
-            },
-        )
+        crate::platform_impl::linux::OwnedDisplayHandle::Kms(super::raw_handle::KmsDisplayHandle {
+            gbm_device: self
+                .shared
+                .borrow()
+                .as_ref()
+                .map(|s| s.display.gbm_device)
+                .unwrap_or(std::ptr::NonNull::dangling()),
+        })
     }
 }
 

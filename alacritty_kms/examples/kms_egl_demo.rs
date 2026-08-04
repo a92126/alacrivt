@@ -18,7 +18,6 @@ use std::os::unix::io::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use alacritty_kms::egl::{EglDisplay, EglSurface, EglSurfaceConfig};
 use alacritty_kms::gbm::{GbmDevice, GbmSurface};
-use drm::buffer::Buffer as DrmBuffer;
 use drm::control::Device as ControlDevice;
 use khronos_egl as egl;
 
@@ -120,7 +119,12 @@ fn run() -> Result<(), String> {
 
     // 4. 创建 GBM device（复用 DRM fd）。
     log::info!("[4] Creating GBM device");
-    let gbm_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(libc::dup(card.as_fd().as_raw_fd())) };
+    let dup_fd = unsafe { libc::dup(card.as_fd().as_raw_fd()) };
+    if dup_fd < 0 {
+        return Err(format!("dup failed: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: dup_fd is a valid, owned descriptor (checked >= 0 above).
+    let gbm_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(dup_fd) };
     let gbm = GbmDevice::from_fd(gbm_fd).map_err(|e| format!("GBM device: {e}"))?;
 
     // 5. 创建 GBM surface，多格式回退以兼容 virtio-gpu。
@@ -128,12 +132,14 @@ fn run() -> Result<(), String> {
     let formats = [gbm::Format::Xrgb8888, gbm::Format::Argb8888, gbm::Format::Rgb565];
     let mut surface: Option<GbmSurface> = None;
     let mut chosen_format = 0u32;
+    let mut chosen_format_enum = gbm::Format::Xrgb8888;
     let (width, height) = mode.size();
     for fmt in formats {
         log::debug!("  trying format {fmt:?}");
         match gbm.create_surface_with_format(width as u32, height as u32, fmt) {
             Ok(s) => {
                 chosen_format = fmt as u32;
+                chosen_format_enum = fmt;
                 surface = Some(s);
                 log::info!("  surface created with {fmt:?}");
                 break;
@@ -227,10 +233,20 @@ fn run() -> Result<(), String> {
     // SAFETY: 每帧一次 lock，此处调用后直接 page 到屏幕。
     let bo = unsafe { surface.lock_front_buffer_raw() }.map_err(|e| format!("lock front: {e}"))?;
 
-    let _pitch = DrmBuffer::pitch(&bo);
-    let _handle: u32 = DrmBuffer::handle(&bo).into();
+    // 按实际选中的 GBM 格式映射 depth/bpp（add_framebuffer 使用 legacy AddFB）。
+    let (depth, bpp) = match chosen_format_enum {
+        gbm::Format::Rgb565 => (16, 16),
+        gbm::Format::Argb8888 | gbm::Format::Xrgb8888 => (24, 32),
+        other => {
+            return Err(format!("unsupported chosen format for AddFB: {other:?}"));
+        },
+    };
     let fb_handle =
-        card.add_framebuffer(&bo, 24, 32).map_err(|e| format!("add_framebuffer: {e}"))?;
+        card.add_framebuffer(&bo, depth, bpp).map_err(|e| format!("add_framebuffer: {e}"))?;
+
+    // 在首次 set_crtc 之前捕获 CRTC 原始状态，供退出时恢复。
+    let saved_crtc = card.get_crtc(crtc_handle).ok();
+
     card.set_crtc(crtc_handle, Some(fb_handle), (0, 0), &[conn_handle], Some(mode))
         .map_err(|e| format!("set_crtc: {e}"))?;
     log::info!("Displayed framebuffer {fb_handle:?} on crtc {}", u32::from(crtc_handle));
@@ -239,20 +255,14 @@ fn run() -> Result<(), String> {
     log::info!("[15] Holding scanout for 5 seconds (observe the QEMU window)...");
     std::thread::sleep(std::time::Duration::from_secs(5));
 
-    // 保存 CRTC 状态并恢复。
-    let saved_crtc = card.get_crtc(crtc_handle).ok();
+    // 恢复原始 CRTC 状态（仅当它确实持有原始 framebuffer 时）。
     if let Some(saved) = &saved_crtc {
-        if saved.framebuffer().is_some() {
+        if let Some(orig_fb) = saved.framebuffer() {
             let (x, y) = saved.position();
-            let _ = card.set_crtc(
-                crtc_handle,
-                saved.framebuffer(),
-                (x, y),
-                &[conn_handle],
-                saved.mode(),
-            );
+            let _ = card.set_crtc(crtc_handle, Some(orig_fb), (x, y), &[conn_handle], saved.mode());
         }
     }
+    // 销毁我们自己创建的 framebuffer（此时 CRTC 已不再引用它）。
     let _ = card.destroy_framebuffer(fb_handle);
 
     Ok(())

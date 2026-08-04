@@ -38,22 +38,23 @@ pub(crate) struct Window {
     monitor: MonitorHandle,
 }
 
+// SAFETY: `GbmSurface` is `Send + Sync` (verified in alacritty_kms); the
+// display handle is a raw pointer valid for the window's lifetime. Window is
+// shared via `Arc` between the event loop and windows.
+unsafe impl Send for Window {}
+unsafe impl Sync for Window {}
+
 impl Window {
     /// Create the (single, fullscreen) window from the event loop's state.
     pub(crate) fn new(
         window_target: &ActiveEventLoop,
         _attribs: WindowAttributes,
     ) -> Result<Self, crate::error::OsError> {
-        let shared = window_target
-            .shared
-            .borrow()
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| {
-                os_error!(crate::platform_impl::linux::OsError::KmsError(Arc::new(
-                    KmsError::Message("event loop not initialized".into())
-                )))
-            })?;
+        let shared = window_target.shared.borrow().as_ref().cloned().ok_or_else(|| {
+            os_error!(crate::platform_impl::linux::OsError::KmsError(Arc::new(KmsError::Message(
+                "event loop not initialized".into()
+            ))))
+        })?;
         Ok(shared.window.as_ref().clone())
     }
 
@@ -72,9 +73,13 @@ impl Window {
     }
 
     pub(crate) fn set_title(&self, _title: &str) {}
+
     pub(crate) fn set_transparent(&self, _transparent: bool) {}
+
     pub(crate) fn set_blur(&self, _blur: bool) {}
+
     pub(crate) fn set_visible(&self, _visible: bool) {}
+
     pub(crate) fn is_visible(&self) -> Option<bool> {
         Some(true)
     }
@@ -101,97 +106,139 @@ impl Window {
         Some(self.size)
     }
 
-    pub(crate) fn request_activation_token(
-        &self,
-    ) -> Result<AsyncRequestSerial, NotSupportedError> {
+    #[allow(dead_code)]
+    pub(crate) fn request_activation_token(&self) -> Result<AsyncRequestSerial, NotSupportedError> {
         Err(NotSupportedError::new())
     }
 
     pub(crate) fn set_min_inner_size(&self, _dimensions: Option<Size>) {}
+
     pub(crate) fn set_max_inner_size(&self, _dimensions: Option<Size>) {}
+
     pub(crate) fn resize_increments(&self) -> Option<PhysicalSize<u32>> {
         None
     }
+
     pub(crate) fn set_resize_increments(&self, _increments: Option<Size>) {}
+
     pub(crate) fn set_resizable(&self, _resizable: bool) {}
+
     pub(crate) fn is_resizable(&self) -> bool {
         false
     }
+
     pub(crate) fn set_enabled_buttons(&self, _buttons: WindowButtons) {}
+
     pub(crate) fn enabled_buttons(&self) -> WindowButtons {
         WindowButtons::all()
     }
+
     pub(crate) fn set_cursor(&self, _cursor: Cursor) {}
+
     pub(crate) fn set_cursor_grab(&self, _mode: CursorGrabMode) -> Result<(), ExternalError> {
         Err(ExternalError::NotSupported(NotSupportedError::new()))
     }
+
     pub(crate) fn set_cursor_visible(&self, _visible: bool) {}
+
     pub(crate) fn drag_window(&self) -> Result<(), ExternalError> {
         Err(ExternalError::NotSupported(NotSupportedError::new()))
     }
+
     pub(crate) fn drag_resize_window(
         &self,
         _direction: ResizeDirection,
     ) -> Result<(), ExternalError> {
         Err(ExternalError::NotSupported(NotSupportedError::new()))
     }
+
     pub(crate) fn show_window_menu(&self, _position: Position) {}
+
     pub(crate) fn set_cursor_hittest(&self, _hittest: bool) -> Result<(), ExternalError> {
         Err(ExternalError::NotSupported(NotSupportedError::new()))
     }
+
     pub(crate) fn scale_factor(&self) -> f64 {
         1.0
     }
+
     pub(crate) fn set_cursor_position(&self, _position: Position) -> Result<(), ExternalError> {
         Err(ExternalError::NotSupported(NotSupportedError::new()))
     }
+
     pub(crate) fn set_maximized(&self, _maximized: bool) {}
+
     pub(crate) fn is_maximized(&self) -> bool {
         false
     }
+
     pub(crate) fn set_minimized(&self, _minimized: bool) {}
+
     pub(crate) fn is_minimized(&self) -> Option<bool> {
         Some(false)
     }
+
     pub(crate) fn fullscreen(&self) -> Option<crate::platform_impl::Fullscreen> {
         None
     }
+
     pub(crate) fn set_fullscreen(&self, _monitor: Option<crate::platform_impl::Fullscreen>) {}
+
     pub(crate) fn set_decorations(&self, _decorations: bool) {}
+
     pub(crate) fn is_decorated(&self) -> bool {
         false
     }
+
     pub(crate) fn set_window_level(&self, _level: WindowLevel) {}
-    pub(crate) fn set_window_icon(&self, _window_icon: Option<crate::platform_impl::PlatformIcon>) {}
+
+    pub(crate) fn set_window_icon(&self, _window_icon: Option<crate::platform_impl::PlatformIcon>) {
+    }
+
     pub(crate) fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
+
     pub(crate) fn set_ime_allowed(&self, _allowed: bool) {}
+
     pub(crate) fn set_ime_purpose(&self, _purpose: ImePurpose) {}
+
     pub(crate) fn focus_window(&self) {}
+
     pub(crate) fn request_user_attention(&self, _request_type: Option<UserAttentionType>) {}
+
     pub(crate) fn request_redraw(&self) {}
+
     pub(crate) fn pre_present_notify(&self) {}
+
     pub(crate) fn current_monitor(&self) -> Option<MonitorHandle> {
         Some(self.monitor.clone())
     }
+
     pub(crate) fn available_monitors(&self) -> VecDeque<MonitorHandle> {
         VecDeque::from([self.monitor.clone()])
     }
+
     pub(crate) fn primary_monitor(&self) -> Option<MonitorHandle> {
         Some(self.monitor.clone())
     }
+
     pub(crate) fn set_theme(&self, _theme: Option<Theme>) {}
+
     pub(crate) fn theme(&self) -> Option<Theme> {
         None
     }
+
     pub(crate) fn set_content_protected(&self, _protected: bool) {}
+
     pub(crate) fn has_focus(&self) -> bool {
         true
     }
+
     pub(crate) fn title(&self) -> String {
         String::new()
     }
 
     /// The GBM surface backing this window.
+    #[allow(dead_code)]
     pub(crate) fn surface(&self) -> &Arc<GbmSurface> {
         &self.surface
     }

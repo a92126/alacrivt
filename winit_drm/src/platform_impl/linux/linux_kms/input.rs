@@ -15,6 +15,10 @@ use alacritty_kms::xkb::{NamedKey as KmsNamedKey, XkbKeymap, XkbState};
 use smol_str::SmolStr;
 
 /// A translated keyboard event from the KMS seat.
+///
+/// Produced by [`KmsKeyboard::translate`]; consumed by the event loop's
+/// input dispatch (wired during the KVM integration phase).
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KmsKeyEvent {
     /// The physical key code.
@@ -151,7 +155,8 @@ fn map_named_key(key: KmsNamedKey) -> Option<NamedKey> {
 ///
 /// Owns an `XkbState` and translates Linux keycodes to winit key events.
 pub(crate) struct KmsKeyboard {
-    /// The XKB state machine.
+    /// The XKB state machine (used for modifier tracking in the KVM phase).
+    #[allow(dead_code)]
     state: XkbState,
 }
 
@@ -164,17 +169,17 @@ impl KmsKeyboard {
     }
 
     /// Translate a seat event into a winit keyboard event (or None).
+    #[allow(dead_code)]
     pub(crate) fn translate(&mut self, event: &SeatEvent) -> Option<KmsKeyEvent> {
         match event {
-            SeatEvent::Character(c) => {
-                // Character events carry no keycode; treat as pressed with a
-                // logical key. The physical key is unidentified.
+            SeatEvent::Character { keycode, text } => {
+                // Reconstruct the physical key from the keycode so the
+                // `physical_key` matches the keyboard position.
+                let physical_key = self.physical_key(*keycode);
                 Some(KmsKeyEvent {
-                    physical_key: PhysicalKey::Unidentified(
-                        crate::keyboard::NativeKeyCode::Unidentified,
-                    ),
-                    logical_key: Key::Character(c.clone().into()),
-                    text: Some(c.clone().into()),
+                    physical_key,
+                    logical_key: Key::Character(text.clone().into()),
+                    text: Some(text.clone().into()),
                     state: ElementState::Pressed,
                 })
             },
@@ -211,9 +216,93 @@ impl KmsKeyboard {
             },
         }
     }
+
+    /// Translate a Linux evdev keycode to a winit `PhysicalKey`.
+    fn physical_key(&self, linux_keycode: u32) -> PhysicalKey {
+        use crate::keyboard::KeyCode;
+        // Map common evdev keycodes to winit KeyCode. This covers the
+        // alphanumeric block; uncommon keys fall back to Unidentified.
+        let code = match linux_keycode {
+            1 => KeyCode::Escape,
+            2 => KeyCode::Digit1,
+            3 => KeyCode::Digit2,
+            4 => KeyCode::Digit3,
+            5 => KeyCode::Digit4,
+            6 => KeyCode::Digit5,
+            7 => KeyCode::Digit6,
+            8 => KeyCode::Digit7,
+            9 => KeyCode::Digit8,
+            10 => KeyCode::Digit9,
+            11 => KeyCode::Digit0,
+            14 => KeyCode::Backspace,
+            15 => KeyCode::Tab,
+            16 => KeyCode::KeyQ,
+            17 => KeyCode::KeyW,
+            18 => KeyCode::KeyE,
+            19 => KeyCode::KeyR,
+            20 => KeyCode::KeyT,
+            21 => KeyCode::KeyY,
+            22 => KeyCode::KeyU,
+            23 => KeyCode::KeyI,
+            24 => KeyCode::KeyO,
+            25 => KeyCode::KeyP,
+            26 => KeyCode::BracketLeft,
+            27 => KeyCode::BracketRight,
+            28 => KeyCode::Enter,
+            29 => KeyCode::ControlLeft,
+            30 => KeyCode::KeyA,
+            31 => KeyCode::KeyS,
+            32 => KeyCode::KeyD,
+            33 => KeyCode::KeyF,
+            34 => KeyCode::KeyG,
+            35 => KeyCode::KeyH,
+            36 => KeyCode::KeyJ,
+            37 => KeyCode::KeyK,
+            38 => KeyCode::KeyL,
+            39 => KeyCode::Semicolon,
+            40 => KeyCode::Quote,
+            41 => KeyCode::Backquote,
+            42 => KeyCode::ShiftLeft,
+            43 => KeyCode::Backslash,
+            44 => KeyCode::KeyZ,
+            45 => KeyCode::KeyX,
+            46 => KeyCode::KeyC,
+            47 => KeyCode::KeyV,
+            48 => KeyCode::KeyB,
+            49 => KeyCode::KeyN,
+            50 => KeyCode::KeyM,
+            51 => KeyCode::Comma,
+            52 => KeyCode::Period,
+            53 => KeyCode::Slash,
+            54 => KeyCode::ShiftRight,
+            56 => KeyCode::AltLeft,
+            57 => KeyCode::Space,
+            58 => KeyCode::CapsLock,
+            59 => KeyCode::F1,
+            60 => KeyCode::F2,
+            61 => KeyCode::F3,
+            62 => KeyCode::F4,
+            63 => KeyCode::F5,
+            64 => KeyCode::F6,
+            65 => KeyCode::F7,
+            66 => KeyCode::F8,
+            67 => KeyCode::F9,
+            68 => KeyCode::F10,
+            87 => KeyCode::F11,
+            88 => KeyCode::F12,
+            100 => KeyCode::AltRight,
+            103 => KeyCode::ArrowUp,
+            105 => KeyCode::ArrowLeft,
+            106 => KeyCode::ArrowRight,
+            108 => KeyCode::ArrowDown,
+            _ => return PhysicalKey::Unidentified(crate::keyboard::NativeKeyCode::Unidentified),
+        };
+        PhysicalKey::Code(code)
+    }
 }
 
 /// Translate a seat event into a winit `WindowEvent`.
+#[allow(dead_code)]
 pub(crate) fn seat_event_to_window_event(
     keyboard: &mut KmsKeyboard,
     _window_id: LinuxWindowId,
@@ -221,13 +310,13 @@ pub(crate) fn seat_event_to_window_event(
     event: &SeatEvent,
 ) -> Option<WindowEvent> {
     match event {
-        SeatEvent::Character(_) | SeatEvent::Named(_) | SeatEvent::Release { .. } => {
+        SeatEvent::Character { .. } | SeatEvent::Named(_) | SeatEvent::Release { .. } => {
             let key_event = keyboard.translate(event)?;
             let KmsKeyEvent { physical_key, logical_key, text, state } = key_event;
             Some(WindowEvent::KeyboardInput {
-                device_id: crate::event::DeviceId(
-                    crate::platform_impl::linux::DeviceId::Kms(device_id),
-                ),
+                device_id: crate::event::DeviceId(crate::platform_impl::linux::DeviceId::Kms(
+                    device_id,
+                )),
                 event: KeyEvent {
                     physical_key,
                     logical_key: logical_key.clone(),
@@ -248,6 +337,7 @@ pub(crate) fn seat_event_to_window_event(
 }
 
 /// Build a `WindowEvent::CursorMoved` event.
+#[allow(dead_code)]
 pub(crate) fn cursor_moved_event(
     device_id: DeviceId,
     window_id: LinuxWindowId,
@@ -264,6 +354,7 @@ pub(crate) fn cursor_moved_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyboard::KeyCode;
 
     #[test]
     fn named_key_mapping_roundtrips() {
@@ -281,10 +372,12 @@ mod tests {
     #[test]
     fn keyboard_translates_character() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Character("a".into());
+        let event = SeatEvent::Character { keycode: 30, text: "a".into() };
         let translated = kb.translate(&event).unwrap();
         assert_eq!(translated.logical_key, Key::Character("a".into()));
         assert_eq!(translated.state, ElementState::Pressed);
+        // Physical key is reconstructed from the keycode.
+        assert_eq!(translated.physical_key, PhysicalKey::Code(KeyCode::KeyA));
     }
 
     #[test]
@@ -298,9 +391,10 @@ mod tests {
     #[test]
     fn window_event_from_character() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Character("b".into());
-        let wev = seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
-            .unwrap();
+        let event = SeatEvent::Character { keycode: 48, text: "b".into() };
+        let wev =
+            seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
+                .unwrap();
         match wev {
             WindowEvent::KeyboardInput { event, .. } => {
                 assert_eq!(event.logical_key, Key::Character("b".into()));

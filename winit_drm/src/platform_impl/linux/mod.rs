@@ -3,10 +3,7 @@
 #[cfg(all(not(x11_platform), not(wayland_platform), not(kms_platform)))]
 compile_error!("Please select a feature to build for unix: `x11`, `wayland`, `kms`");
 
-#[cfg(any(
-    all(kms_platform, x11_platform),
-    all(kms_platform, wayland_platform)
-))]
+#[cfg(any(all(kms_platform, x11_platform), all(kms_platform, wayland_platform)))]
 compile_error!(
     "The `kms` backend cannot be combined with `x11` or `wayland`; select exactly one backend"
 );
@@ -46,12 +43,12 @@ pub(crate) use crate::icon::RgbaIcon as PlatformIcon;
 pub(crate) use crate::platform_impl::Fullscreen;
 
 pub(crate) mod common;
+#[cfg(kms_platform)]
+pub(crate) mod linux_kms;
 #[cfg(wayland_platform)]
 pub(crate) mod wayland;
 #[cfg(x11_platform)]
 pub(crate) mod x11;
-#[cfg(kms_platform)]
-pub(crate) mod linux_kms;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Backend {
@@ -814,7 +811,7 @@ impl<T: 'static> EventLoop<T> {
             },
             // KMS compiled in, but a display server is present.
             #[cfg(kms_platform)]
-            (_, _, _) => Backend::Kms,
+            (..) => Backend::Kms,
         };
 
         // Create the display based on the backend.

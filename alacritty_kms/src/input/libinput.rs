@@ -180,8 +180,11 @@ impl<B: SeatBackend> LibinputContext<B> {
 
     /// Dispatch pending events from the kernel.
     ///
-    /// This must be called whenever the libinput fd becomes readable.
-    pub fn dispatch(&mut self) -> Result<()> {
+    /// This is called automatically by [`EventSource::keyboard_events`] via
+    /// the `Seat` polling path; callers should not invoke it separately, or
+    /// events could be double-dispatched. It is `pub(crate)` to keep the
+    /// single dispatch convention enforced.
+    pub(crate) fn dispatch(&mut self) -> Result<()> {
         self.backend.dispatch().map_err(|e| {
             log::error!("libinput dispatch failed: {e}");
             Error::LibinputInitFailed(format!("libinput dispatch: {e}"))

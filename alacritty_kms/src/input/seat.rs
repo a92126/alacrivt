@@ -13,7 +13,11 @@ use crate::xkb::{XkbKeymap, XkbState, keysym_to_named};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeatEvent {
     /// A printable character was pressed (e.g. "a", "A", "1").
-    Character(String),
+    ///
+    /// Carries the Linux evdev `keycode` so downstream consumers (e.g. the
+    /// winit KMS bridge) can re-query the keysym and modifier state via
+    /// `XkbState` for accurate `logical_key` + modifiers reconstruction.
+    Character { keycode: u32, text: String },
     /// A non-character key was pressed (arrows, Enter, Backspace, ...).
     Named(crate::xkb::NamedKey),
     /// An unmapped key was pressed (F25+, media keys, ...).
@@ -76,7 +80,7 @@ impl<E: EventSource> Seat<E> {
                 // Otherwise it's a printable character (letter, digit, ...).
                 let utf8 = self.xkb.key_utf8(event.keycode);
                 if !utf8.is_empty() {
-                    return SeatEvent::Character(utf8);
+                    return SeatEvent::Character { keycode: event.keycode, text: utf8 };
                 }
 
                 // No character and no named key: the key is unmapped. Report it

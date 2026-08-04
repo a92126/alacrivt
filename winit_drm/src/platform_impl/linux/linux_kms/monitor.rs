@@ -50,6 +50,7 @@ impl MonitorHandle {
     }
 
     /// The kernel connector object ID.
+    #[allow(dead_code)]
     pub(crate) fn native_identifier(&self) -> u32 {
         self.info.handle
     }
