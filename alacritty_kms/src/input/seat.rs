@@ -95,16 +95,25 @@ impl<E: EventSource> Seat<E> {
                 // Feed the state machine first so modifiers are current.
                 self.xkb.update_key(event.keycode, crate::xkb::KeyDirection::Pressed);
 
-                // Non-character keys (arrows, Enter, Backspace, ...) map to a
-                // named key. Check this first, since e.g. Backspace also
-                // produces a control character via key_utf8.
+                // Printable characters (letters, digits, punctuation) carry
+                // UTF-8 text and must be reported as `Character` so the
+                // terminal can echo them. Space and Tab are characters too
+                // (`" "` and `"\t"`), even though their keysyms also map to a
+                // named key — the terminal needs the actual text.
                 let keysym = self.xkb.key_keysym(event.keycode);
+                let utf8 = self.xkb.key_utf8(event.keycode);
+                if !utf8.is_empty() && keysym_is_character(keysym) {
+                    return SeatEvent::Character { keycode: event.keycode, text: utf8 };
+                }
+
+                // Non-character keys (arrows, Enter, Backspace, ...) map to a
+                // named key. Backspace produces a control char via key_utf8,
+                // so it must be handled here, not as a character.
                 if let Some(named) = keysym_to_named(keysym) {
                     return SeatEvent::Named(named);
                 }
 
-                // Otherwise it's a printable character (letter, digit, ...).
-                let utf8 = self.xkb.key_utf8(event.keycode);
+                // Printable characters that didn't map to a named key.
                 if !utf8.is_empty() {
                     return SeatEvent::Character { keycode: event.keycode, text: utf8 };
                 }
@@ -117,13 +126,19 @@ impl<E: EventSource> Seat<E> {
             },
             KeyState::Released => {
                 self.xkb.update_key(event.keycode, crate::xkb::KeyDirection::Released);
-                let named = self.xkb.key_keysym(event.keycode).pipe(keysym_to_named);
-                // Mirror the pressed path: non-character keys map to a named
-                // key; printable keys carry their character so the released
-                // logical key can be reconstructed accurately.
-                let text = match named {
-                    Some(_) => String::new(),
-                    None => self.xkb.key_utf8(event.keycode),
+                let keysym = self.xkb.key_keysym(event.keycode);
+                let utf8 = self.xkb.key_utf8(event.keycode);
+                // Mirror the pressed path: Space/Tab are characters (`" "` /
+                // `"\t"`) even though their keysyms map to named keys; other
+                // printable keys carry their character, non-character keys
+                // (arrows, Enter, Backspace) map to a named key.
+                let (named, text) = if keysym_is_character(keysym) {
+                    (None, utf8)
+                } else {
+                    match keysym_to_named(keysym) {
+                        Some(named) => (Some(named), String::new()),
+                        None => (None, utf8),
+                    }
                 };
                 SeatEvent::Release { keycode: event.keycode, named, text }
             },
@@ -141,13 +156,15 @@ impl<E: EventSource> Seat<E> {
     }
 }
 
-/// Small helper: apply a function or return None.
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T;
-}
-
-impl<T: Sized> Pipe for T {
-    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
-        f(self)
-    }
+/// Whether a keysym represents a printable character that should be reported
+/// as text rather than a named key.
+///
+/// Space (`0x20`) and Tab (`0xff09`) are characters the terminal must receive
+/// as text (`" "` / `"\t"`), even though xkb also maps their keysyms to named
+/// keys. Backspace (`0xff08`), Return (`0xff0d`), Escape, arrows etc. are
+/// control/function keys and must stay as named keys.
+fn keysym_is_character(keysym: xkbcommon::xkb::Keysym) -> bool {
+    let raw = keysym.raw();
+    // Tab and Space produce real text.
+    raw == 0xff09 || raw == 0x20
 }

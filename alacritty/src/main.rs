@@ -9,7 +9,13 @@
 // See https://msdn.microsoft.com/en-us/library/4cc7ya5b.aspx for more details.
 #![windows_subsystem = "windows"]
 
-#[cfg(not(any(feature = "x11", feature = "wayland", feature = "drm", target_os = "macos", windows)))]
+#[cfg(not(any(
+    feature = "x11",
+    feature = "wayland",
+    feature = "drm",
+    target_os = "macos",
+    windows
+)))]
 compile_error!(r#"at least one of the "x11"/"wayland"/"drm" features must be enabled"#);
 
 use std::error::Error;

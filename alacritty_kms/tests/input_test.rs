@@ -73,10 +73,18 @@ fn named_keys_translate() {
     assert_eq!(events, vec![
         SeatEvent::Named(NamedKey::Backspace),
         SeatEvent::Named(NamedKey::Enter),
-        SeatEvent::Named(NamedKey::Tab),
+        // Tab produces real text, not a named key.
+        SeatEvent::Character { keycode: 15, text: "\t".into() },
         SeatEvent::Named(NamedKey::ArrowUp),
         SeatEvent::Named(NamedKey::Escape),
     ]);
+}
+
+#[test]
+fn space_translates_to_character() {
+    let mut seat = seat_with(vec![press(57)]); // KEY_SPACE
+    let events = seat.poll().unwrap();
+    assert_eq!(events, vec![SeatEvent::Character { keycode: 57, text: " ".into() }]);
 }
 
 #[test]

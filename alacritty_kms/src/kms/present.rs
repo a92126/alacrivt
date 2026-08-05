@@ -3,15 +3,13 @@
 //! This module ties together the DRM/KMS plumbing needed to show a rendered
 //! frame:
 //!
-//! 1. After `eglSwapBuffers`, the renderer's GL commands are in the GBM
-//!    front buffer. [`PresentContext::present`] locks it.
-//! 2. The locked buffer is wrapped in a DRM framebuffer
-//!    ([`DrmFramebuffer`]).
-//! 3. On the first frame, the CRTC is configured via `drmModeSetCrtc`
-//!    (binding the connector + mode + framebuffer). Subsequent frames use a
-//!    page flip.
-//! 4. The previously displayed framebuffer is destroyed once a newer frame
-//!    is flipped, keeping the display valid at all times.
+//! 1. After `eglSwapBuffers`, the renderer's GL commands are in the GBM front buffer.
+//!    [`PresentContext::present`] locks it.
+//! 2. The locked buffer is wrapped in a DRM framebuffer ([`DrmFramebuffer`]).
+//! 3. On the first frame, the CRTC is configured via `drmModeSetCrtc` (binding the connector + mode
+//!    + framebuffer). Subsequent frames use a page flip.
+//! 4. The previously displayed framebuffer is destroyed once a newer frame is flipped, keeping the
+//!    display valid at all times.
 //!
 //! The DRM device is shared behind a `Mutex` so the event loop (reading flip
 //! completions) and the presentation path (issuing flips) can both use it.
@@ -114,9 +112,16 @@ impl PresentContext {
             let fb_info = fb.info(width, height);
             device.set_mode(self.crtc, self.connector.clone(), self.mode.clone(), fb_info)?;
             state.initialized = true;
+            log::info!(
+                "KMS present: first frame set_crtc on crtc {} ({}x{})",
+                self.crtc.handle,
+                width,
+                height
+            );
         } else {
             let fb_info = fb.info(width, height);
             device.page_flip(self.crtc, fb_info, false)?;
+            log::trace!("KMS present: page flip on crtc {}", self.crtc.handle);
         }
 
         // The old front buffer can now be released: its contents have been
@@ -131,7 +136,7 @@ impl Drop for PresentContext {
     fn drop(&mut self) {
         // Restore the original CRTC state (the display the user had before
         // we took it over), then destroy our own framebuffers.
-        if let Ok(mut device) = self.device.lock() {
+        if let Ok(device) = self.device.lock() {
             if let Ok(mut state) = self.state.lock() {
                 if let Some(saved) = state.saved_crtc.take() {
                     let _ = device.restore_crtc(saved);

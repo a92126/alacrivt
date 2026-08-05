@@ -5,7 +5,11 @@ use winit::platform::startup_notify::{
 #[cfg(not(any(target_os = "macos", windows)))]
 use winit::window::ActivationToken;
 
-#[cfg(all(not(feature = "x11"), not(feature = "drm"), not(any(target_os = "macos", windows))))]
+#[cfg(all(
+    not(feature = "x11"),
+    not(feature = "drm"),
+    not(any(target_os = "macos", windows))
+))]
 use winit::platform::wayland::WindowAttributesExtWayland;
 
 #[cfg(all(feature = "drm", not(any(target_os = "macos", windows))))]
