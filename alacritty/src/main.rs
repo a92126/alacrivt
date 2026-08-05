@@ -148,7 +148,6 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     // Load configuration file first, so EventLoop construction can pick up
     // keyboard settings (e.g. KMS autorepeat parameters).
     let config = config::load(&mut options);
-    log_config_path(&config);
 
     // Setup winit event loop.
     let mut event_loop_builder = EventLoop::<Event>::with_user_event();
@@ -166,6 +165,9 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     // Initialize the logger as soon as possible as to capture output from other subsystems.
     let log_file = logging::initialize(&options, window_event_loop.create_proxy())
         .expect("Unable to initialize logger");
+
+    // Log the config path once the logger is active.
+    log_config_path(&config);
 
     info!("Welcome to Alacritty");
     info!("Version {}", env!("VERSION"));
