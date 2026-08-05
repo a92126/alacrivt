@@ -84,16 +84,16 @@ pub struct UdevInterface {
     seat: Option<std::sync::Arc<crate::seat::SeatSession>>,
     /// Map of open fd → libseat device id, so devices opened through the seat
     /// can be closed via `libseat_close_device`.
-    open_devices: std::sync::Mutex<std::collections::HashMap<std::os::fd::RawFd, i32>>,
+    ///
+    /// `open_restricted`/`close_restricted` are `&mut self`, so no locking is
+    /// needed.
+    open_devices: std::collections::HashMap<std::os::fd::RawFd, i32>,
 }
 
 impl UdevInterface {
     /// Build the interface with optional libseat-backed device access.
     pub fn new(seat: Option<std::sync::Arc<crate::seat::SeatSession>>) -> Self {
-        UdevInterface {
-            seat,
-            open_devices: std::sync::Mutex::new(std::collections::HashMap::new()),
-        }
+        UdevInterface { seat, open_devices: std::collections::HashMap::new() }
     }
 }
 
@@ -114,9 +114,7 @@ impl LibinputInterface for UdevInterface {
                         "libinput opened {} via libseat (device {device_id})",
                         path.display()
                     );
-                    if let Ok(mut map) = self.open_devices.lock() {
-                        map.insert(raw, device_id);
-                    }
+                    self.open_devices.insert(raw, device_id);
                     return Ok(fd);
                 },
                 Err(e) => log::warn!(
@@ -145,10 +143,8 @@ impl LibinputInterface for UdevInterface {
     fn close_restricted(&mut self, fd: std::os::fd::OwnedFd) {
         // If the fd came from libseat, release it there too.
         if let Some(seat) = &self.seat {
-            if let Ok(mut map) = self.open_devices.lock() {
-                if let Some(device_id) = map.remove(&fd.as_raw_fd()) {
-                    let _ = seat.close_device(device_id);
-                }
+            if let Some(device_id) = self.open_devices.remove(&fd.as_raw_fd()) {
+                let _ = seat.close_device(device_id);
             }
         }
         drop(fd);
