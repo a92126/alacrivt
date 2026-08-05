@@ -79,6 +79,13 @@ impl LibinputInterface for UdevInterface {
         use std::os::unix::ffi::OsStrExt;
         let ret = unsafe { libc::open(path.as_os_str().as_bytes().as_ptr() as *const _, flags) };
         if ret < 0 {
+            let errno = std::io::Error::last_os_error();
+            log::error!(
+                "libinput failed to open device {}: {errno} (errno={}) — check the user has read \
+                 access to /dev/input/event* (input group)",
+                path.display(),
+                errno.raw_os_error().unwrap_or(-1)
+            );
             Err(-ret)
         } else {
             // SAFETY: `ret` is a valid, newly opened file descriptor.

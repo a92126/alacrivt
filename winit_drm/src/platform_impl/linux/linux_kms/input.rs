@@ -395,7 +395,10 @@ pub(crate) fn seat_event_to_window_event(
             let KmsKeyEvent { physical_key, logical_key, text, state } = key_event;
             // `text_with_all_modifiers` carries the character including Ctrl
             // effects (e.g. Ctrl+C -> 0x03), matching the seat's translation.
-            let text_with_all_modifiers = text.clone();
+            // Named keys (Enter -> "\r", Tab -> "\t", Backspace) fall back to
+            // their textual representation so applications receive the char.
+            let text_with_all_modifiers =
+                text.clone().or_else(|| logical_key.to_text().map(SmolStr::from));
             Some(WindowEvent::KeyboardInput {
                 device_id: crate::event::DeviceId(crate::platform_impl::linux::DeviceId::Kms(
                     device_id,
@@ -499,6 +502,11 @@ mod tests {
                 assert_eq!(event.logical_key, Key::Named(NamedKey::Enter));
                 assert_eq!(event.text, None);
                 assert_eq!(event.state, ElementState::Pressed);
+                // Named Enter must expose its text via `text_with_all_modifiers`
+                // (fallback to `Key::to_text` → "\r") so alacritty can write
+                // it to the PTY.
+                use crate::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                assert_eq!(event.text_with_all_modifiers(), Some("\r"));
             },
             other => panic!("expected KeyboardInput, got {other:?}"),
         }
