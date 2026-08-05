@@ -426,17 +426,11 @@ impl<T: 'static> EventLoop<T> {
             had_events = true;
         }
 
-        // Check for completed DRM page flips; each one requests a redraw.
-        if self.drm_events_pending() {
-            callback(
-                Event::WindowEvent {
-                    window_id: crate::window::WindowId(self.window_id()),
-                    event: crate::event::WindowEvent::RedrawRequested,
-                },
-                &self.window_target,
-            );
-            had_events = true;
-        }
+        // Drain completed DRM page-flip events so the fd doesn't stay
+        // readable. Redraws are damage-driven (via `request_redraw` below),
+        // so we don't synthesize `RedrawRequested` here — otherwise every
+        // flip would trigger an immediate re-render in a busy loop.
+        self.drain_drm_events();
 
         // A window's `request_redraw` sets this flag; drain it into a
         // `RedrawRequested` event (KMS has no vsync callback to drive this).
@@ -601,22 +595,23 @@ impl<T: 'static> EventLoop<T> {
     ///
     /// Polls the DRM fd with a zero timeout (non-blocking). Consumes any
     /// pending DRM events so repeated calls don't re-fire `RedrawRequested`.
-    fn drm_events_pending(&mut self) -> bool {
-        let Ok(drm) = self.drm.lock() else { return false };
-        let Some(fd) = drm.raw_fd() else { return false };
+    /// Drain any pending DRM events so the device fd doesn't stay readable.
+    ///
+    /// Does not trigger a redraw: frames are damage-driven via
+    /// [`EventLoop::take_redraw_requested`].
+    fn drain_drm_events(&self) {
+        let Ok(drm) = self.drm.lock() else { return };
+        let Some(fd) = drm.raw_fd() else { return };
 
         let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let ret = unsafe { libc::poll(&mut pollfd, 1, 0) };
         if ret <= 0 || pollfd.revents & libc::POLLIN == 0 {
-            return false;
+            return;
         }
 
         // Drain pending DRM events so the fd doesn't stay readable.
         let events = alacritty_kms::kms::page_flip::receive_events(&drm);
-        let has_flip =
-            events.iter().any(|e| matches!(e, alacritty_kms::kms::DrmEvent::PageFlip { .. }));
         tracing::trace!("DRM events drained: {events:?}");
-        has_flip
     }
 }
 
