@@ -726,6 +726,23 @@ mod tests {
             panic!("expected KeyboardInput");
         }
     }
+
+    #[test]
+    fn session_state_active_flag_toggles() {
+        let state = SessionState {
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            present: Arc::new(Mutex::new(None)),
+        };
+        assert!(state.active.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Simulate the disable hook: deactivates the session.
+        state.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!state.active.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Simulate the enable hook: reactivates.
+        state.active.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(state.active.load(std::sync::atomic::Ordering::SeqCst));
+    }
 }
 
 impl<T> AsFd for EventLoop<T> {

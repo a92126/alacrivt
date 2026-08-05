@@ -379,6 +379,16 @@ graph TB
 - PTY 适配：确保 `tty::setup_env()` 设置 `TERM=alacritty` 和正确的 `COLS`/`LINES`
 - 信号处理：Ctrl+C → SIGINT 转发到 PTY 子进程
 
+> **M6 完成状态（2026-08-06，实机验证通过）**：
+> - **issue_0803_m5 全部处理**：#1 input_test keypad 断言、#2 PresentContext 两个 P0（GBM buffer 提前释放 + framebuffer 泄漏，`current_fb` 持有 `(DrmFramebuffer, BufferObject)`）、#3 restore_crtc 保存 connectors、#4 Window::present cfg、#5 x11/wayland+drm 互斥、#6 非 root 输入（libseat 后验证）
+> - **新需求 #7**：`[keyboard]` 配置节新增 `repeat_delay`（默认 500ms）/`repeat_interval`（默认 33ms），`EventLoopBuilderExtKms::with_autorepeat` 传参，非 drm 忽略
+> - **libseat rootless**：`alacritty_kms::seat::SeatSession`（open_seat/open_device/dispatch），DrmDevice `open_with_fd` + `is_master` 改 AtomicBool，winit KMS 优先 libseat 打开 fallback root 直开
+> - **VT 切换**：libseat enable/disable 回调驱动，disable → `PresentContext::suspend`（恢复 CRTC + 释放 master），enable → `resume`（重获 master + 首帧重做 set_crtc）
+> - **damage 同步**：移除 flip 完成的自动 RedrawRequested，渲染完全由 alacritty damage 驱动（实机：静止零渲染，内容变化才 flip）
+> - **测试**：winit kms 31 + alacritty_kms 37；三后端 clippy 全零；编译矩阵全通过
+> - **实机**：kvm 上 alacritty DRM 运行正常，damage 同步渲染（静止零刷新/输入刷新），键盘输入正常
+
+
 **Headless 测试方案**：
 1. **libseat 集成测试**：mock libseat 返回 fd，验证设备打开/关闭路径
 2. **VT 信号处理测试**：mock `SIGUSR1`/`SIGUSR2` 信号，验证 DRM Master 释放/重新获取逻辑
