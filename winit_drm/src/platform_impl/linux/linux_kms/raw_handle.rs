@@ -41,9 +41,9 @@ pub(crate) fn raw_display_handle(
 /// `surface` must be a valid, live `gbm_surface` pointer.
 pub(crate) unsafe fn raw_window_handle(
     surface: *mut std::ffi::c_void,
-) -> raw_window_handle::RawWindowHandle {
-    let gbm_surface = NonNull::new(surface).expect("GBM surface pointer must not be null");
-    raw_window_handle::GbmWindowHandle::new(gbm_surface).into()
+) -> Result<raw_window_handle::RawWindowHandle, raw_window_handle::HandleError> {
+    let gbm_surface = NonNull::new(surface).ok_or(raw_window_handle::HandleError::Unavailable)?;
+    Ok(raw_window_handle::GbmWindowHandle::new(gbm_surface).into())
 }
 
 #[cfg(test)]
@@ -77,13 +77,20 @@ mod tests {
         let ptr = NonNull::from(&fake).cast::<std::ffi::c_void>();
 
         // SAFETY: fake lives for the duration of this test.
-        let raw = unsafe { raw_window_handle(ptr.as_ptr()) };
+        let raw = unsafe { raw_window_handle(ptr.as_ptr()) }.unwrap();
         match raw {
             raw_window_handle::RawWindowHandle::Gbm(handle) => {
                 assert_eq!(handle.gbm_surface, ptr);
             },
             other => panic!("expected Gbm window handle, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn raw_window_handle_rejects_null() {
+        // SAFETY: a null pointer is rejected, no dereference happens.
+        let result = unsafe { raw_window_handle(std::ptr::null_mut()) };
+        assert!(result.is_err());
     }
 
     #[test]

@@ -286,7 +286,7 @@ graph TB
 1. **EventLoop 逻辑测试**：mock mio 事件源，注入定时器 + 输入事件，验证 `run_app` 的事件分发顺序
 2. **RawHandle 返回测试**：创建 mock KMS Window，验证 `window_handle()` 返回 `RawWindowHandle::Gbm`，`display_handle()` 返回 `RawDisplayHandle::Gbm`
 3. **事件转换完备性测试**：注入 mock libinput 事件序列，验证产出的 `WindowEvent` 类型和数量正确
-4. **编译测试**：`cargo check -p winit --features kms` 确保后端编译通过
+4. **编译测试**：`cargo check -p winit --no-default-features --features kms` 确保后端编译通过（`--features kms` 会叠加默认 x11+wayland 触发 compile_error，必须加 `--no-default-features`）
 5. **窗口生命周期测试**：mock EventLoop，验证 Window 创建 → 事件处理 → 销毁的完整生命周期无 panic
 
 > **M4 headless 完成状态（2026-08-04）**：
@@ -294,7 +294,7 @@ graph TB
 > - RawHandle：`raw_handle.rs` 单测验证 `RawDisplayHandle::Gbm` / `RawWindowHandle::Gbm` 类型 + 指针往返 + Copy
 > - 分发逻辑：`event_loop.rs` 的 `translate_seat_events` 纯函数（mock SeatEvent 序列 → 回调顺序）
 > - 帧调度：`poll_once` 内 `drm_events_pending`（libc::poll timeout=0）→ page flip 完成发 `RedrawRequested`
-> - 共 23 个 winit kms lib 测试 + 89 个 alacritty_kms 测试通过；`cargo check -p winit --features kms` 编译通过（x11/wayland 单后端回归也通过）
+> - 共 23 个 winit kms lib 测试 + 89 个 alacritty_kms 测试通过；`cargo check -p winit --no-default-features --features kms` 编译通过（x11/wayland 单后端回归也通过）
 > - 顺带修复：`DrmDevice` 打开设 `O_NONBLOCK`（issue_0803_m2 P0，receive_events 不再阻塞事件循环）
 
 **KVM 实机测试方案**（2026-08-04 新增，解决自动化交互问题）：

@@ -1032,7 +1032,7 @@ impl ActiveEventLoop {
             #[cfg(wayland_platform)]
             Self::Wayland(conn) => OwnedDisplayHandle::Wayland(conn.connection.clone()),
             #[cfg(kms_platform)]
-            Self::Kms(_) => unimplemented!("owned_display_handle on KMS"),
+            Self::Kms(active) => active.owned_display_handle(),
         }
     }
 

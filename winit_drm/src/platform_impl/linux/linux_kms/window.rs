@@ -265,7 +265,8 @@ impl Window {
         &self,
     ) -> Result<raw_window_handle::RawWindowHandle, raw_window_handle::HandleError> {
         let ptr = self.surface.raw_surface_ptr();
-        Ok(unsafe { raw_handle::raw_window_handle(ptr) })
+        // SAFETY: `ptr` is the live GBM surface pointer owned by this window.
+        unsafe { raw_handle::raw_window_handle(ptr) }
     }
 
     /// The raw display handle (GBM device pointer).

@@ -17,7 +17,7 @@ use crate::platform::pump_events::PumpStatus;
 
 use alacritty_kms::egl::EglDisplay;
 use alacritty_kms::gbm::{GbmDevice, GbmSurface};
-use alacritty_kms::input::{EventSource, LibinputContext, Seat};
+use alacritty_kms::input::{LibinputContext, Seat};
 use alacritty_kms::kms::{DrmDevice, PresentContext};
 
 use super::input::KmsKeyboard;
@@ -211,7 +211,7 @@ impl<T: 'static> EventLoop<T> {
     {
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         loop {
-            self.poll_once(&mut callback);
+            let had_events = self.poll_once(&mut callback);
             if self.window_target.p.exiting() {
                 callback(Event::LoopExiting, &self.window_target);
                 return PumpStatus::Exit(self.window_target.p.exit_code().unwrap_or(0));
@@ -222,20 +222,30 @@ impl<T: 'static> EventLoop<T> {
                     return PumpStatus::Continue;
                 }
                 std::thread::sleep(Duration::from_millis(1));
-            } else {
+            } else if had_events {
+                // A `None` timeout blocks until at least one event arrives.
                 return PumpStatus::Continue;
+            } else {
+                // No event yet: keep polling (blocking semantics).
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
     }
 
     /// Process one round of input / user events.
-    fn poll_once<F>(&mut self, callback: &mut F)
+    ///
+    /// Returns `true` if any event was delivered (used by `pump_events` to
+    /// implement blocking semantics for `timeout = None`).
+    fn poll_once<F>(&mut self, callback: &mut F) -> bool
     where
         F: FnMut(Event<T>, &RootELW),
     {
+        let mut had_events = false;
+
         // User events.
         while let Ok(event) = self.rx.try_recv() {
             callback(Event::UserEvent(event), &self.window_target);
+            had_events = true;
         }
 
         // Check for completed DRM page flips; each one requests a redraw.
@@ -247,10 +257,14 @@ impl<T: 'static> EventLoop<T> {
                 },
                 &self.window_target,
             );
+            had_events = true;
         }
 
         // Drain libinput events and translate them to winit window events.
         if let Ok(seat_events) = self.seat.poll() {
+            if !seat_events.is_empty() {
+                had_events = true;
+            }
             let window_id = self.window_id();
             let winit_window_id = crate::window::WindowId(window_id);
             let device_id = DeviceId::dummy();
@@ -282,6 +296,8 @@ impl<T: 'static> EventLoop<T> {
         }
 
         callback(Event::AboutToWait, &self.window_target);
+
+        had_events
     }
 
     /// The id of the single KMS window.
@@ -323,7 +339,6 @@ pub(crate) fn translate_seat_events(
     device_id: DeviceId,
     seat_events: &[alacritty_kms::input::SeatEvent],
 ) -> Vec<crate::event::WindowEvent> {
-    let _ = window_id;
     let mut out = Vec::new();
     for event in seat_events {
         if let Some(window_event) =
@@ -427,8 +442,11 @@ mod tests {
 
 impl<T> AsFd for EventLoop<T> {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        // Expose the libinput fd for external event loops.
-        match self.seat.source().poll_fd() {
+        // Expose the DRM fd, which becomes readable on page-flip/vblank
+        // events. External event loops can poll it for frame completion.
+        // If no device is open (shouldn't happen in practice), return an
+        // invalid fd rather than silently blocking on -1 in a poll loop.
+        match self.drm.lock().ok().and_then(|d| d.raw_fd()) {
             Some(fd) => unsafe { BorrowedFd::borrow_raw(fd) },
             None => unsafe { BorrowedFd::borrow_raw(-1) },
         }
@@ -538,13 +556,14 @@ impl ActiveEventLoop {
 
     #[allow(dead_code)]
     pub(crate) fn owned_display_handle(&self) -> crate::platform_impl::linux::OwnedDisplayHandle {
+        let borrowed = self.shared.borrow();
+        let gbm_device = borrowed
+            .as_ref()
+            .expect("owned_display_handle called before event loop initialization")
+            .display
+            .gbm_device;
         crate::platform_impl::linux::OwnedDisplayHandle::Kms(super::raw_handle::KmsDisplayHandle {
-            gbm_device: self
-                .shared
-                .borrow()
-                .as_ref()
-                .map(|s| s.display.gbm_device)
-                .unwrap_or(std::ptr::NonNull::dangling()),
+            gbm_device,
         })
     }
 }
