@@ -74,6 +74,13 @@ pub struct Seat<E: EventSource> {
     xkb: XkbState,
 }
 
+// SAFETY: the seat is only used from the KMS event loop thread, and access is
+// serialized through the enclosing `Arc<Mutex<Seat>>`. libinput/xkb handles
+// are not `Send`/`Sync` by default, but single-threaded use behind a mutex
+// makes this safe.
+unsafe impl<E: EventSource> Send for Seat<E> {}
+unsafe impl<E: EventSource> Sync for Seat<E> {}
+
 impl<E: EventSource> Seat<E> {
     /// Create a seat bound to the given event source and keymap.
     pub fn new(source: E, keymap: &XkbKeymap) -> Result<Self> {
@@ -97,6 +104,16 @@ impl<E: EventSource> Seat<E> {
         }
 
         Ok(out)
+    }
+
+    /// Suspend input processing (VT switch away).
+    pub fn suspend(&mut self) {
+        self.source.suspend();
+    }
+
+    /// Resume input processing (VT switch back).
+    pub fn resume(&mut self) {
+        self.source.resume();
     }
 
     /// Translate a raw libinput event into a [`SeatEvent`].

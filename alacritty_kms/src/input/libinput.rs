@@ -34,6 +34,12 @@ pub trait EventSource {
 
     /// The file descriptor to poll for readiness (libinput fd).
     fn poll_fd(&self) -> Option<i32>;
+
+    /// Suspend input processing (e.g. on VT switch away).
+    fn suspend(&mut self);
+
+    /// Resume input processing (e.g. on VT switch back).
+    fn resume(&mut self);
 }
 
 /// Low-level libinput lifecycle + event iteration.
@@ -301,6 +307,14 @@ impl<B: SeatBackend> EventSource for LibinputContext<B> {
 
     fn poll_fd(&self) -> Option<i32> {
         Some(self.backend.poll_fd())
+    }
+
+    fn suspend(&mut self) {
+        self.suspend();
+    }
+
+    fn resume(&mut self) {
+        let _ = LibinputContext::resume(self);
     }
 }
 

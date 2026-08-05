@@ -25,6 +25,10 @@ impl EventSource for MockSource {
     fn poll_fd(&self) -> Option<i32> {
         None
     }
+
+    fn suspend(&mut self) {}
+
+    fn resume(&mut self) {}
 }
 
 /// Build a seat with a mock source preloaded with the given events.

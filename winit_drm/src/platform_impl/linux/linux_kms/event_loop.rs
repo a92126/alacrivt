@@ -62,8 +62,10 @@ pub(crate) struct EventLoop<T: 'static> {
     _egl: EglDisplay,
     /// Keyboard translator.
     keyboard: KmsKeyboard,
-    /// The libinput seat (input events).
-    seat: Seat<LibinputContext>,
+    /// The libinput seat (input events; shared with the VT-switch hooks).
+    seat: Arc<Mutex<Seat<LibinputContext>>>,
+    /// Whether the libinput seat is currently suspended (VT switch away).
+    input_suspended: bool,
     /// Key autorepeat state (KMS has no window system to generate repeats).
     key_repeat: Option<KeyRepeatState>,
     /// Autorepeat delay before the first repeat (milliseconds).
@@ -115,6 +117,9 @@ struct SessionState {
     /// Set to request a redraw (used to repaint the first frame after a VT
     /// switch back, when the display is otherwise idle).
     redraw_requested: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether libinput has been suspended for a VT switch away. The event
+    /// loop reconciles the real libinput context against this flag.
+    input_suspended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionState {
@@ -126,6 +131,8 @@ impl SessionState {
                 let _ = present.resume();
             }
         }
+        // Ask the event loop to resume libinput processing (re-open devices).
+        self.input_suspended.store(false, std::sync::atomic::Ordering::SeqCst);
         // The display is otherwise idle (no damage-driven redraw), so force a
         // repaint to re-run the first-frame set_crtc path.
         self.redraw_requested.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -134,6 +141,8 @@ impl SessionState {
     /// Suspend rendering: restore CRTC, drop framebuffers and release master.
     pub(crate) fn suspend(&self) {
         self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        // Ask the event loop to suspend libinput processing (VT switch away).
+        self.input_suspended.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Ok(present) = self.present.lock() {
             if let Some(present) = present.as_ref() {
                 let _ = present.suspend();
@@ -285,6 +294,7 @@ impl<T: 'static> EventLoop<T> {
                     active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     present: Arc::new(Mutex::new(None)),
                     redraw_requested: redraw_requested.clone(),
+                    input_suspended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 };
                 let hooks = state.hooks();
                 let session = alacritty_kms::seat::SeatSession::open(hooks)?;
@@ -336,6 +346,7 @@ impl<T: 'static> EventLoop<T> {
                 active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 present: Arc::new(Mutex::new(None)),
                 redraw_requested: redraw_requested.clone(),
+                input_suspended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             };
             if let Ok(mut global) = global_session_state().lock() {
                 *global = Some(state.clone());
@@ -430,6 +441,7 @@ impl<T: 'static> EventLoop<T> {
             .map_err(|e| event_loop_error(e.to_string()))?;
         let seat =
             Seat::with_default_keymap(context).map_err(|e| event_loop_error(e.to_string()))?;
+        let seat = Arc::new(Mutex::new(seat));
 
         let (tx, rx) = std::sync::mpsc::channel();
 
@@ -443,6 +455,7 @@ impl<T: 'static> EventLoop<T> {
             _egl: egl,
             keyboard: KmsKeyboard::new(),
             seat,
+            input_suspended: false,
             key_repeat: None,
             repeat_delay_ms,
             repeat_interval_ms,
@@ -561,6 +574,10 @@ impl<T: 'static> EventLoop<T> {
             let _ = session.dispatch(0);
         }
 
+        // Reconcile the libinput suspend/resume state with the VT-switch
+        // hooks (SIGUSR/libseat callbacks set the desired state).
+        self.reconcile_input_state();
+
         // User events.
         while let Ok(event) = self.rx.try_recv() {
             callback(Event::UserEvent(event), &self.window_target);
@@ -587,10 +604,12 @@ impl<T: 'static> EventLoop<T> {
         }
 
         // Drain libinput events and translate them to winit window events.
-        if let Ok(seat_events) = self.seat.poll() {
-            if !seat_events.is_empty() {
-                had_events = true;
-            }
+        let seat_events = match self.seat.lock() {
+            Ok(mut seat) => seat.poll().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        if !seat_events.is_empty() {
+            had_events = true;
             let window_id = self.window_id();
             let winit_window_id = crate::window::WindowId(window_id);
             let device_id = DeviceId::dummy();
@@ -787,14 +806,36 @@ impl<T: 'static> EventLoop<T> {
         }
     }
 
+    /// Suspend or resume libinput to match the VT-switch hooks' request.
+    ///
+    /// The SIGUSR/libseat callbacks set [`SessionState::input_suspended`];
+    /// this reconciles the real libinput context with that desired state
+    /// (only acting on changes).
+    fn reconcile_input_state(&mut self) {
+        let desired = self
+            ._session_state
+            .as_ref()
+            .map(|s| s.input_suspended.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(false);
+
+        if desired == self.input_suspended {
+            return;
+        }
+
+        if let Ok(mut seat) = self.seat.lock() {
+            if desired {
+                seat.suspend();
+            } else {
+                seat.resume();
+            }
+        }
+        self.input_suspended = desired;
+    }
+
     /// Whether a DRM page-flip event is pending on the device fd.
     ///
     /// Polls the DRM fd with a zero timeout (non-blocking). Consumes any
     /// pending DRM events so repeated calls don't re-fire `RedrawRequested`.
-    /// Drain any pending DRM events so the device fd doesn't stay readable.
-    ///
-    /// Does not trigger a redraw: frames are damage-driven via
-    /// [`EventLoop::take_redraw_requested`].
     fn drain_drm_events(&self) {
         let Ok(drm) = self.drm.lock() else { return };
         let Some(fd) = drm.raw_fd() else { return };
@@ -929,6 +970,7 @@ mod tests {
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             present: Arc::new(Mutex::new(None)),
             redraw_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            input_suspended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         assert!(state.active.load(std::sync::atomic::Ordering::SeqCst));
 
@@ -947,6 +989,7 @@ mod tests {
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             present: Arc::new(Mutex::new(None)),
             redraw_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            input_suspended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         // Resuming after a VT switch back must request a redraw so the first
         // frame gets re-presented (the display is otherwise idle).
