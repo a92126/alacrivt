@@ -417,8 +417,8 @@ impl Window {
     /// On DRM/KMS this locks the GBM front buffer and submits a page flip.
     /// Must be called exactly once after each `eglSwapBuffers`. A no-op on
     /// other backends.
+    #[cfg(feature = "drm")]
     pub fn present(&self) {
-        #[cfg(feature = "drm")]
         self.window.present();
     }
 

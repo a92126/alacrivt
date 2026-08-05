@@ -18,6 +18,11 @@
 )))]
 compile_error!(r#"at least one of the "x11"/"wayland"/"drm" features must be enabled"#);
 
+#[cfg(all(feature = "drm", any(feature = "x11", feature = "wayland")))]
+compile_error!(
+    r#"the "drm" feature is mutually exclusive with "x11"/"wayland"; enable exactly one backend"#
+);
+
 use std::error::Error;
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -140,8 +145,23 @@ impl Drop for TemporaryFiles {
 /// Creates a window, the terminal state, PTY, I/O event loop, input processor,
 /// config change monitor, and runs the main display loop.
 fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
+    // Load configuration file first, so EventLoop construction can pick up
+    // keyboard settings (e.g. KMS autorepeat parameters).
+    let config = config::load(&mut options);
+    log_config_path(&config);
+
     // Setup winit event loop.
-    let window_event_loop = EventLoop::<Event>::with_user_event().build()?;
+    let mut event_loop_builder = EventLoop::<Event>::with_user_event();
+
+    // Pass the keyboard autorepeat parameters to the KMS backend (ignored on
+    // X11/Wayland, which use the compositor's repeat settings).
+    #[cfg(feature = "drm")]
+    {
+        use winit::platform::kms::EventLoopBuilderExtKms;
+        let (repeat_delay, repeat_interval) = config.keyboard_repeat();
+        event_loop_builder.with_autorepeat(repeat_delay, repeat_interval);
+    }
+    let window_event_loop = event_loop_builder.build()?;
 
     // Initialize the logger as soon as possible as to capture output from other subsystems.
     let log_file = logging::initialize(&options, window_event_loop.create_proxy())
@@ -166,10 +186,6 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     info!("Running on Wayland");
     #[cfg(feature = "drm")]
     info!("Running on DRM/KMS");
-
-    // Load configuration file.
-    let config = config::load(&mut options);
-    log_config_path(&config);
 
     // Update the log level from config.
     log::set_max_level(config.debug.log_level);

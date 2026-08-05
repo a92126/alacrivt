@@ -167,8 +167,9 @@ impl DrmDevice {
     ///
     /// Used by the presentation path to hand the display back to whatever
     /// was scanning out before we took over (e.g. a splash screen or the
-    /// text console).
-    pub fn save_crtc(&self, crtc_handle: u32) -> Result<SavedCrtcState> {
+    /// text console). `connectors` records which connectors were bound to
+    /// this CRTC so the restore can rebind them.
+    pub fn save_crtc(&self, crtc_handle: u32, connectors: &[u32]) -> Result<SavedCrtcState> {
         let card =
             self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         let handle = drm::control::crtc::Handle::from(
@@ -178,6 +179,7 @@ impl DrmDevice {
         let info = card.get_crtc(handle).map_err(Error::from)?;
         Ok(SavedCrtcState {
             crtc: crtc_handle,
+            connectors: connectors.to_vec(),
             framebuffer: info.framebuffer(),
             position: info.position(),
             mode: info.mode(),
@@ -194,8 +196,18 @@ impl DrmDevice {
                 .ok_or_else(|| Error::InvalidState("invalid CRTC handle".into()))?,
         );
 
-        // Restore with an empty connector list and the original mode/framebuffer.
-        card.set_crtc(crtc_handle, state.framebuffer, state.position, &[], state.mode)
+        // Rebuild the connector handles that were bound to this CRTC.
+        let connectors = state
+            .connectors
+            .iter()
+            .filter_map(|&handle| {
+                drm::control::RawResourceHandle::new(handle)
+                    .map(drm::control::connector::Handle::from)
+            })
+            .collect::<Vec<_>>();
+
+        // Restore the original mode/framebuffer on the original connectors.
+        card.set_crtc(crtc_handle, state.framebuffer, state.position, &connectors, state.mode)
             .map_err(Error::from)?;
 
         Ok(())
@@ -216,6 +228,8 @@ impl DrmDevice {
 pub struct SavedCrtcState {
     /// The CRTC handle.
     pub crtc: u32,
+    /// Connector handles bound to this CRTC.
+    pub connectors: Vec<u32>,
     /// The framebuffer being scanned out.
     pub framebuffer: Option<drm::control::framebuffer::Handle>,
     /// The position on screen.

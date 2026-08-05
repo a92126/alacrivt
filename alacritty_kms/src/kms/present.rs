@@ -51,8 +51,14 @@ pub struct PresentContext {
 struct PresentState {
     /// Whether the CRTC has been configured (first frame done).
     initialized: bool,
-    /// The framebuffer currently being scanned out (destroyed on next flip).
-    current_fb: Option<DrmFramebuffer>,
+    /// The framebuffer + GBM buffer currently being scanned out.
+    ///
+    /// Both are kept alive until a newer frame replaces them: the GBM buffer
+    /// must not be released while DRM is still scanning it out (releasing it
+    /// early lets the pool hand the same buffer to the next frame → tearing),
+    /// and the DRM framebuffer must be explicitly destroyed (dropping it only
+    /// warns).
+    current_fb: Option<(DrmFramebuffer, gbm::BufferObject<()>)>,
     /// Saved CRTC state, restored on drop.
     saved_crtc: Option<crate::kms::device::SavedCrtcState>,
 }
@@ -107,7 +113,7 @@ impl PresentContext {
 
         if !state.initialized {
             // Save the original CRTC state once, so we can restore it on drop.
-            state.saved_crtc = Some(device.save_crtc(self.crtc.handle)?);
+            state.saved_crtc = Some(device.save_crtc(self.crtc.handle, &[self.connector.handle])?);
 
             let fb_info = fb.info(width, height);
             device.set_mode(self.crtc, self.connector.clone(), self.mode.clone(), fb_info)?;
@@ -124,9 +130,14 @@ impl PresentContext {
             log::trace!("KMS present: page flip on crtc {}", self.crtc.handle);
         }
 
-        // The old front buffer can now be released: its contents have been
-        // replaced on screen.
-        state.current_fb = Some(fb);
+        // The previous framebuffer is now replaced on screen: release its GBM
+        // buffer (BufferObject drop) and destroy the DRM framebuffer. This
+        // keeps a buffer alive until DRM stops scanning it out.
+        if let Some((old_fb, _old_buffer)) = state.current_fb.take() {
+            let _ = device.destroy_framebuffer(old_fb);
+        }
+
+        state.current_fb = Some((fb, buffer));
 
         Ok(())
     }
@@ -141,7 +152,7 @@ impl Drop for PresentContext {
                 if let Some(saved) = state.saved_crtc.take() {
                     let _ = device.restore_crtc(saved);
                 }
-                if let Some(fb) = state.current_fb.take() {
+                if let Some((fb, _buffer)) = state.current_fb.take() {
                     let _ = device.destroy_framebuffer(fb);
                 }
             }

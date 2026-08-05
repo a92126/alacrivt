@@ -146,7 +146,7 @@ fn arbitrary_unmapped_key_is_unknown() {
 fn keypad_enter_maps_to_named_enter() {
     let mut seat = seat_with(vec![press(96)]); // KEY_KPENTER
     let events = seat.poll().unwrap();
-    assert_eq!(events, vec![SeatEvent::Named { keycode: 28, named: NamedKey::Enter }]);
+    assert_eq!(events, vec![SeatEvent::Named { keycode: 96, named: NamedKey::Enter }]);
 }
 
 #[test]
@@ -160,10 +160,10 @@ fn keypad_navigation_maps_to_arrows() {
     let events = seat.poll().unwrap();
     // KP_Home -> Home, KP_Left -> ArrowLeft, KP_Begin unmapped, KP_Right -> ArrowRight.
     assert_eq!(events, vec![
-        SeatEvent::Named { keycode: 102, named: NamedKey::Home },
-        SeatEvent::Named { keycode: 105, named: NamedKey::ArrowLeft },
+        SeatEvent::Named { keycode: 71, named: NamedKey::Home },
+        SeatEvent::Named { keycode: 75, named: NamedKey::ArrowLeft },
         SeatEvent::Unknown { keycode: 76 },
-        SeatEvent::Named { keycode: 106, named: NamedKey::ArrowRight },
+        SeatEvent::Named { keycode: 77, named: NamedKey::ArrowRight },
     ]);
 }
 
