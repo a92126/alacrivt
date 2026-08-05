@@ -100,7 +100,7 @@ impl DrmDevice {
 
         log::info!("Opened DRM device: {} (fd={})", config.path, card.as_fd().as_raw_fd());
 
-        let mut device =
+        let device =
             DrmDevice { card: Some(card), is_master: std::sync::atomic::AtomicBool::new(false) };
 
         if config.acquire_master {

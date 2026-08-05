@@ -233,6 +233,10 @@ impl<T: 'static> EventLoop<T> {
                     Ok(device) => {
                         use alacritty_kms::traits::DrmDeviceOps as _;
                         let _ = device.acquire_master();
+                        tracing::info!(
+                            "KMS DRM opened via libseat (seat '{}')",
+                            session.seat_name()
+                        );
                         drm_raw = Some(device);
                         seat_session = Some(session);
                         session_state = Some(state);

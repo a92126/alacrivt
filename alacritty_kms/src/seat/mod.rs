@@ -13,7 +13,7 @@
 //! previous CRTC state) so another VT can take over; on `enable_seat` it
 //! re-acquires master and resumes rendering.
 
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::raw::{c_int, c_void};
 use std::path::Path;
 use std::sync::Arc;
@@ -33,6 +33,8 @@ pub struct SeatHooks {
 pub struct SeatSession {
     /// The raw libseat handle.
     seat: *mut libseat_sys::libseat,
+    /// Leaked listener box; freed on drop.
+    listener_ptr: *mut libseat_sys::libseat_seat_listener,
     /// Leaked `SeatHooks` box; freed on drop.
     hooks_ptr: *mut SeatHooks,
     /// Keep the hooks alive (Arc refs).
@@ -66,11 +68,23 @@ extern "C" fn seat_disable_cb(seat: *mut libseat_sys::libseat, userdata: *mut c_
 impl SeatSession {
     /// Open a libseat session with the given enable/disable hooks.
     pub fn open(hooks: SeatHooks) -> Result<Self> {
-        // SAFETY: these callbacks have C-compatible signatures.
-        let mut listener = libseat_sys::libseat_seat_listener {
+        // Silence libseat's internal logging. libseat's default log handler
+        // can crash when invoked from a thread it wasn't initialized on; we
+        // route our own diagnostics instead.
+        unsafe {
+            libseat_sys::libseat_set_log_level(
+                libseat_sys::libseat_log_level_LIBSEAT_LOG_LEVEL_SILENT,
+            );
+        }
+
+        // libseat stores the listener pointer and may call back into it from
+        // `libseat_dispatch` long after `open` returns. A stack-local listener
+        // would be dangling by then, so we leak it (freed in `Drop`).
+        let listener = Box::new(libseat_sys::libseat_seat_listener {
             enable_seat: Some(seat_enable_cb),
             disable_seat: Some(seat_disable_cb),
-        };
+        });
+        let listener_ptr = Box::into_raw(listener);
 
         // Leak the hooks; freed in `Drop` via `hooks_ptr`.
         let hooks_ptr = Box::into_raw(Box::new(hooks.clone()));
@@ -78,17 +92,18 @@ impl SeatSession {
         // SAFETY: `listener` and `hooks_ptr` stay valid for the seat's
         // lifetime; the callbacks only run during `dispatch`.
         let seat =
-            unsafe { libseat_sys::libseat_open_seat(&mut listener, hooks_ptr.cast::<c_void>()) };
+            unsafe { libseat_sys::libseat_open_seat(listener_ptr, hooks_ptr.cast::<c_void>()) };
 
         if seat.is_null() {
-            // SAFETY: reclaim the leaked box on failure.
+            // SAFETY: reclaim the leaked boxes on failure.
+            drop(unsafe { Box::from_raw(listener_ptr) });
             drop(unsafe { Box::from_raw(hooks_ptr) });
             let err = std::io::Error::last_os_error();
             log::error!("libseat_open_seat failed: {err}");
             return Err(Error::SeatOpenFailed(err.raw_os_error().unwrap_or(-1)));
         }
 
-        Ok(SeatSession { seat, hooks_ptr, _hooks: hooks })
+        Ok(SeatSession { seat, listener_ptr, hooks_ptr, _hooks: hooks })
     }
 
     /// Open a device through the seat, returning its owned fd and device id.
@@ -157,8 +172,9 @@ impl Drop for SeatSession {
     fn drop(&mut self) {
         // SAFETY: the seat handle is valid until closed.
         unsafe { libseat_sys::libseat_close_seat(self.seat) };
-        // Reclaim the leaked hooks box.
-        // SAFETY: pointer from Box::into_raw in `open`, freed exactly once.
+        // Reclaim the leaked boxes.
+        // SAFETY: pointers from Box::into_raw in `open`, freed exactly once.
+        drop(unsafe { Box::from_raw(self.listener_ptr) });
         drop(unsafe { Box::from_raw(self.hooks_ptr) });
     }
 }
