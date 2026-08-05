@@ -386,8 +386,11 @@ graph TB
 > - **VT 切换**：libseat enable/disable 回调驱动，disable → `PresentContext::suspend`（恢复 CRTC + 释放 master），enable → `resume`（重获 master + 首帧重做 set_crtc）；Ctrl+Alt+F1..F12 通过 XF86Switch_VT keysym 识别（参考 cage/wlroots seat.c），走 `libseat_switch_session` 或内核 `VT_ACTIVATE`；libseat 不可用时 SIGUSR1/2 信号兜底
 > - **libseat rootless input**：`UdevInterface` 持 libseat，`open_restricted` 优先 `libseat_open_device`（evdev 授权 fd，摆脱 input 组依赖）；修复 libseat dispatch 崩溃（listener 泄漏生命周期）
 > - **damage 同步**：移除 flip 完成的自动 RedrawRequested，渲染完全由 alacritty damage 驱动（实机：静止零渲染，内容变化才 flip）
-> - **测试**：winit kms 31 + alacritty_kms 37；三后端 clippy 全零；编译矩阵全通过
-> - **实机**：kvm 上 alacritty DRM 运行正常，damage 同步渲染（静止零刷新/输入刷新），键盘输入正常
+> - **实机验证（用户实机 Radeon GPU）**：
+>   - VT 切换：Ctrl+Alt+F1..F12 切换成功，X11 切回 alacritty 画面恢复 + 键盘可用
+>   - 修复链路：VT 切回黑屏（resume 触发 redraw）→ 键盘失效（libinput suspend/resume + 设备重开）→ present EBUSY framebuffer 泄漏（错误路径显式 destroy + EBUSY 重绘）
+> - **测试**：winit kms 32 + alacritty_kms 37（lib）+ 27（input_test）；三后端 clippy 全零；fmt 零 diff；编译矩阵全通过
+> - **issue_0803_m5 #6 状态**：非 root 输入正常（libseat input）、VT 切换完整、present EBUSY 修复
 
 
 **Headless 测试方案**：
@@ -539,7 +542,7 @@ impl HasDisplayHandle for KmsEventLoop {
 - [x] M5: 适配 alacritty 平台代码 - window.rs get_platform_window drm 分支 + mod.rs Display::new KMS 适配 + platform.rs EGL 路径 + KmsWindowExt::present page flip — 2026-08-06 完成（提交 ca4c6f11）
 - [x] M5: 编写编译矩阵测试 - 验证 drm/x11/wayland/default 四种 feature 组合编译通过 + KMS 事件协议修复 + 实机验证 — 2026-08-06 完成（提交 81224156/2bd6b003，kvm 实机渲染+键盘端到端通过）
 - [ ] M5: 编写自动化 headless 测试套件（Display::new mock + config 兼容性）— 部分完成，可延后至 M6
-- [ ] M6: 集成 libseat 实现 rootless + VT 信号处理（SIGUSR1/2 → DRM Master 释放/重获），约 280 行
-- [ ] M6: 对接 alacritty damage 重绘与 DRM page flip 同步 - 仅在 damage 非空时提交 flip，约 250 行
-- [ ] M6: 编写端到端集成测试 - vkms + llvmpipe 下启动 alacritty + PTY 注入字符 + GBM buffer 像素验证，约 300 行
-- [ ] M6: 系统集成与制品验证 - cargo build --features drm --release 产出独立二进制 + 全链路人工确认，约 150 行
+- [x] M6: 集成 libseat 实现 rootless + VT 信号处理（libseat enable/disable 回调 + SIGUSR1/2 信号 + XF86Switch_VT keysym + kernel VT_ACTIVATE）— 2026-08-06 完成（实机验证：Ctrl+Alt+F1..F12 切换 + 画面恢复 + 键盘可用）
+- [x] M6: 对接 alacritty damage 重绘与 DRM page flip 同步 - 仅在 damage 非空时提交 flip — 2026-08-06 完成（实机静止零刷新/输入刷新）
+- [ ] M6: 编写端到端集成测试 - vkms + llvmpipe 下启动 alacritty + PTY 注入字符 + GBM buffer 像素验证，约 300 行（可延后）
+- [x] M6: 系统集成与制品验证 - cargo build --features drm --release 产出独立二进制 + 全链路人工确认 — 2026-08-06 完成（实机 Radeon GPU 全链路验证）

@@ -622,7 +622,7 @@ impl<T: 'static> EventLoop<T> {
                 // Ctrl+Alt+Fn -> XF86Switch_VT_n: perform the VT switch here
                 // (it is not a window/terminal key event).
                 if let alacritty_kms::input::SeatEvent::SwitchVT { vt } = seat_event {
-                    eprintln!("[kms] Ctrl+Alt+F{vt}: switching VT");
+                    tracing::info!("Ctrl+Alt+F{vt}: switching VT");
                     if let Some(session) = &self._seat_session {
                         let _ = session.switch_session(*vt as i32);
                     } else if let Err(e) = kernel_vt_switch(*vt as i32) {
@@ -739,16 +739,12 @@ impl<T: 'static> EventLoop<T> {
         }
 
         if let Some(session) = &self._seat_session {
-            eprintln!("[kms] Ctrl+Alt+F{vt}: libseat_switch_session");
             match session.switch_session(vt) {
                 Ok(()) => tracing::info!("VT switch to tty{vt} via libseat"),
                 Err(e) => tracing::warn!("libseat_switch_session({vt}) failed: {e}"),
             }
-        } else {
-            eprintln!("[kms] Ctrl+Alt+F{vt}: kernel VT_ACTIVATE");
-            if let Err(e) = kernel_vt_switch(vt) {
-                tracing::warn!("kernel VT_ACTIVATE({vt}) failed: {e}");
-            }
+        } else if let Err(e) = kernel_vt_switch(vt) {
+            tracing::warn!("kernel VT_ACTIVATE({vt}) failed: {e}");
         }
     }
 

@@ -235,7 +235,7 @@ impl Window {
         // SAFETY: the caller (alacritty's swap_buffers path) guarantees one
         // swap per present.
         if let Err(err) = unsafe { self.present.present(&self.surface) } {
-            eprintln!("KMS present failed: {err}");
+            tracing::error!("KMS present failed: {err}");
             // On EBUSY the previous flip hadn't completed; the frame was
             // skipped. Request a redraw so its content is re-rendered once
             // the display is ready.
