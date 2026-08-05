@@ -112,6 +112,9 @@ struct SessionState {
     active: Arc<std::sync::atomic::AtomicBool>,
     /// The presentation context (filled after window creation).
     present: Arc<Mutex<Option<Arc<PresentContext>>>>,
+    /// Set to request a redraw (used to repaint the first frame after a VT
+    /// switch back, when the display is otherwise idle).
+    redraw_requested: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionState {
@@ -123,6 +126,9 @@ impl SessionState {
                 let _ = present.resume();
             }
         }
+        // The display is otherwise idle (no damage-driven redraw), so force a
+        // repaint to re-run the first-frame set_crtc path.
+        self.redraw_requested.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Suspend rendering: restore CRTC, drop framebuffers and release master.
@@ -248,6 +254,11 @@ impl<T: 'static> EventLoop<T> {
         let (repeat_delay_ms, repeat_interval_ms) =
             autorepeat.unwrap_or((KEY_REPEAT_DELAY_MS, KEY_REPEAT_INTERVAL_MS));
 
+        // Shared redraw flag: the VT-switch resume path sets it to force a
+        // repaint after switching back; poll_once drains it into a
+        // `RedrawRequested` event.
+        let redraw_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
         // 1. Open the DRM device (shared with the presentation path).
         //
         // Try libseat first for rootless access (a seat manager like
@@ -273,6 +284,7 @@ impl<T: 'static> EventLoop<T> {
                 let state = SessionState {
                     active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     present: Arc::new(Mutex::new(None)),
+                    redraw_requested: redraw_requested.clone(),
                 };
                 let hooks = state.hooks();
                 let session = alacritty_kms::seat::SeatSession::open(hooks)?;
@@ -323,6 +335,7 @@ impl<T: 'static> EventLoop<T> {
             let state = SessionState {
                 active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 present: Arc::new(Mutex::new(None)),
+                redraw_requested: redraw_requested.clone(),
             };
             if let Ok(mut global) = global_session_state().lock() {
                 *global = Some(state.clone());
@@ -391,7 +404,6 @@ impl<T: 'static> EventLoop<T> {
         // 6. Build the display handle and shared state.
         let display = unsafe { KmsDisplayHandle::new(gbm.raw_device_ptr()) }
             .ok_or_else(|| event_loop_error("null GBM device pointer"))?;
-        let redraw_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let window = Arc::new(Window::from_surface(
             surface.clone(),
             display.clone(),
@@ -916,6 +928,7 @@ mod tests {
         let state = SessionState {
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             present: Arc::new(Mutex::new(None)),
+            redraw_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         assert!(state.active.load(std::sync::atomic::Ordering::SeqCst));
 
@@ -926,6 +939,19 @@ mod tests {
         // Simulate the enable hook: reactivates.
         state.active.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(state.active.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn session_resume_requests_redraw() {
+        let state = SessionState {
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            present: Arc::new(Mutex::new(None)),
+            redraw_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        // Resuming after a VT switch back must request a redraw so the first
+        // frame gets re-presented (the display is otherwise idle).
+        state.resume();
+        assert!(state.redraw_requested.load(std::sync::atomic::Ordering::SeqCst));
     }
 }
 
