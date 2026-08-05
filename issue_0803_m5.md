@@ -47,10 +47,13 @@
 ## 6. [低] alacritty_kvm 在kvm中用非root打开，可以渲染，不能输入
 
 - **问题**：使用用户anod登录/bin/login后运行/tmp/alacritty_kvm，输入无反应
-- **修复（M6 已完成，提交 d9c24178）**：✅ 两层根因：
+- **修复（M6 已完成，提交 d9c24178 + ec8a5902 + 64617062）**：✅ 三层根因：
   1. `/dev/input/event*` 属 `root:input` 组，anod 不在 input 组 → libinput `open_restricted` 打不开设备 → 键盘未枚举 → 无输入。修复：`usermod -aG input anod`（环境层）；`libinput.rs` 加诊断日志（打开失败提示检查 input 组）
   2. `Named(Enter)` 的 `text_with_all_modifiers` 为 None → alacritty `key_input` 得空串不写 PTY。修复：KMS 对 Named 键 fallback 到 `Key::to_text()`（Enter→`\r`）
-- **实机验证**：anod 非 root 登录下字符/空格/回车/Tab 全部正常（Ctrl+D 可用）
+  3. **libseat 打开 input 设备（rootless，摆脱 input 组）**（提交 ec8a5902）：`SeatSession::open_device` 返回 `(fd, device_id)`，`UdevInterface` 持 `Arc<SeatSession>`，`open_restricted` 优先 libseat_open_device（evdev 授权 fd），维护 fd→device_id 映射
+  4. **libseat dispatch 崩溃修复**（提交 64617062）：`libseat_open_seat` 保存 listener 指针并在 dispatch 时回调，原传栈变量 listener 悬垂 → dispatch `call *(%rax)` SIGSEGV。修复：listener 用 `Box::into_raw` 泄漏随 SeatSession 生命周期
+- **VT 切换双路径**：libseat enable/disable 回调（dispatch 驱动）+ libseat 不可用时 SIGUSR1/2 信号
+- **实机验证**：anod 非 root 登录下字符/空格/回车/Tab 全部正常（Ctrl+D 可用）；kvm 回归：libseat dispatch 正常、libinput 经 libseat 打开 6 设备、输入正常
 
 ---
 
