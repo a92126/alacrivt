@@ -70,6 +70,10 @@ pub(crate) struct EventLoop<T: 'static> {
     repeat_delay_ms: u64,
     /// Interval between subsequent repeats (milliseconds).
     repeat_interval_ms: u64,
+    /// The libseat session (rootless DRM access + VT switching), if available.
+    _seat_session: Option<alacritty_kms::seat::SeatSession>,
+    /// The libseat session state (VT-switch hooks), if available.
+    _session_state: Option<SessionState>,
     /// Whether the loop is currently running.
     loop_running: bool,
 }
@@ -96,6 +100,51 @@ struct KeyRepeatState {
     repeating: bool,
 }
 
+/// Shared session state used by libseat enable/disable callbacks.
+///
+/// The callbacks (invoked from `SeatSession::dispatch`) suspend/resume the
+/// presentation path on VT switches: `disable_seat` releases DRM master and
+/// restores the CRTC; `enable_seat` re-acquires master and resumes rendering.
+#[derive(Clone)]
+struct SessionState {
+    /// Whether the DRM session is currently active (holds master).
+    active: Arc<std::sync::atomic::AtomicBool>,
+    /// The presentation context (filled after window creation).
+    present: Arc<Mutex<Option<Arc<PresentContext>>>>,
+}
+
+impl SessionState {
+    /// Build the libseat enable/disable hooks that drive this state.
+    fn hooks(&self) -> alacritty_kms::seat::SeatHooks {
+        let enable_state = self.clone();
+        let disable_state = self.clone();
+        alacritty_kms::seat::SeatHooks {
+            enable: Arc::new(move || {
+                tracing::info!("libseat enable_seat: resuming rendering");
+                enable_state.active.store(true, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(present) = enable_state.present.lock() {
+                    if let Some(present) = present.as_ref() {
+                        let _ = present.resume();
+                    }
+                }
+            }),
+            disable: Arc::new(move || {
+                tracing::info!("libseat disable_seat: suspending rendering");
+                disable_state.active.store(false, std::sync::atomic::Ordering::SeqCst);
+                // Restore the CRTC, drop framebuffers and release DRM master
+                // so the other VT can take over.
+                if let Ok(present) = disable_state.present.lock() {
+                    if let Some(present) = present.as_ref() {
+                        let _ = present.suspend();
+                    }
+                }
+                // The SeatSession C trampoline acknowledges the disable
+                // (libseat_disable_seat) automatically.
+            }),
+        }
+    }
+}
+
 impl<T: 'static> EventLoop<T> {
     /// Create the KMS event loop: open DRM, create GBM device + surface.
     ///
@@ -108,8 +157,55 @@ impl<T: 'static> EventLoop<T> {
             autorepeat.unwrap_or((KEY_REPEAT_DELAY_MS, KEY_REPEAT_INTERVAL_MS));
 
         // 1. Open the DRM device (shared with the presentation path).
-        let drm_raw = DrmDevice::open(&DrmDeviceConfig::default())
-            .map_err(|e| event_loop_error(e.to_string()))?;
+        //
+        // Try libseat first for rootless access (a seat manager like
+        // logind/seatd grants DRM fds to unprivileged users); fall back to a
+        // direct open (requires root).
+        let mut seat_session = None;
+        let mut session_state = None;
+        let mut drm_raw = None;
+        {
+            use std::path::Path;
+
+            // Probe for a seat session and rootless DRM fd. A session with
+            // VT-switch hooks is opened; if successful we get a DRM fd and
+            // keep the session for dispatch.
+            let probe = (|| -> std::result::Result<
+                (alacritty_kms::seat::SeatSession, SessionState, std::os::fd::OwnedFd),
+                alacritty_kms::Error,
+            > {
+                let state = SessionState {
+                    active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    present: Arc::new(Mutex::new(None)),
+                };
+                let hooks = state.hooks();
+                let session = alacritty_kms::seat::SeatSession::open(hooks)?;
+                let fd = session.open_device(Path::new(&DrmDeviceConfig::default().path))?;
+                Ok((session, state, fd))
+            })();
+
+            if let Ok((session, state, fd)) = probe {
+                match DrmDevice::open_with_fd(fd) {
+                    Ok(device) => {
+                        use alacritty_kms::traits::DrmDeviceOps as _;
+                        let _ = device.acquire_master();
+                        drm_raw = Some(device);
+                        seat_session = Some(session);
+                        session_state = Some(state);
+                    },
+                    Err(e) => tracing::warn!("libseat DRM open_with_fd failed: {e}"),
+                }
+            } else {
+                tracing::info!("libseat not available; using direct DRM open");
+            }
+        }
+        if drm_raw.is_none() {
+            drm_raw = Some(
+                DrmDevice::open(&DrmDeviceConfig::default())
+                    .map_err(|e| event_loop_error(e.to_string()))?,
+            );
+        }
+        let drm_raw = drm_raw.expect("DRM device must be opened");
         let drm = Arc::new(Mutex::new(drm_raw));
 
         // 2. Create the GBM device from the DRM fd.
@@ -158,6 +254,13 @@ impl<T: 'static> EventLoop<T> {
                 .map_err(|e| event_loop_error(e.to_string()))?,
         );
 
+        // Wire the presentation context into the libseat VT-switch hooks.
+        if let Some(state) = &session_state {
+            if let Ok(mut present_slot) = state.present.lock() {
+                *present_slot = Some(present.clone());
+            }
+        }
+
         // 6. Build the display handle and shared state.
         let display = unsafe { KmsDisplayHandle::new(gbm.raw_device_ptr()) }
             .ok_or_else(|| event_loop_error("null GBM device pointer"))?;
@@ -202,6 +305,8 @@ impl<T: 'static> EventLoop<T> {
             key_repeat: None,
             repeat_delay_ms,
             repeat_interval_ms,
+            _seat_session: seat_session,
+            _session_state: session_state,
             loop_running: false,
         })
     }
@@ -309,6 +414,11 @@ impl<T: 'static> EventLoop<T> {
         F: FnMut(Event<T>, &RootELW),
     {
         let mut had_events = false;
+
+        // Dispatch libseat events (VT switch enable/disable callbacks).
+        if let Some(session) = &self._seat_session {
+            let _ = session.dispatch(0);
+        }
 
         // User events.
         while let Ok(event) = self.rx.try_recv() {
