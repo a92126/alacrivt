@@ -111,35 +111,49 @@ impl PresentContext {
             .lock()
             .map_err(|_| Error::InvalidState("present state lock poisoned".into()))?;
 
-        if !state.initialized {
+        let result = if !state.initialized {
             // Save the original CRTC state once, so we can restore it on drop.
             state.saved_crtc = Some(device.save_crtc(self.crtc.handle, &[self.connector.handle])?);
 
             let fb_info = fb.info(width, height);
-            device.set_mode(self.crtc, self.connector.clone(), self.mode.clone(), fb_info)?;
-            state.initialized = true;
-            log::info!(
-                "KMS present: first frame set_crtc on crtc {} ({}x{})",
-                self.crtc.handle,
-                width,
-                height
-            );
+            device.set_mode(self.crtc, self.connector.clone(), self.mode.clone(), fb_info)
         } else {
             let fb_info = fb.info(width, height);
-            device.page_flip(self.crtc, fb_info, false)?;
-            log::trace!("KMS present: page flip on crtc {}", self.crtc.handle);
+            device.page_flip(self.crtc, fb_info, false)
+        };
+
+        match result {
+            Ok(()) => {
+                if !state.initialized {
+                    state.initialized = true;
+                    log::info!(
+                        "KMS present: first frame set_crtc on crtc {} ({}x{})",
+                        self.crtc.handle,
+                        width,
+                        height
+                    );
+                } else {
+                    log::trace!("KMS present: page flip on crtc {}", self.crtc.handle);
+                }
+
+                // The previous framebuffer is now replaced on screen: release
+                // its GBM buffer and destroy the DRM framebuffer.
+                if let Some((old_fb, _old_buffer)) = state.current_fb.take() {
+                    let _ = device.destroy_framebuffer(old_fb);
+                }
+
+                state.current_fb = Some((fb, buffer));
+
+                Ok(())
+            },
+            // On failure (e.g. EBUSY when the previous flip hasn't completed)
+            // drop the new framebuffer, releasing its GBM buffer, so nothing
+            // leaks. The next render will re-present.
+            Err(e) => {
+                let _ = device.destroy_framebuffer(fb);
+                Err(e)
+            },
         }
-
-        // The previous framebuffer is now replaced on screen: release its GBM
-        // buffer (BufferObject drop) and destroy the DRM framebuffer. This
-        // keeps a buffer alive until DRM stops scanning it out.
-        if let Some((old_fb, _old_buffer)) = state.current_fb.take() {
-            let _ = device.destroy_framebuffer(old_fb);
-        }
-
-        state.current_fb = Some((fb, buffer));
-
-        Ok(())
     }
 
     /// Suspend presentation: restore the original CRTC state, release DRM

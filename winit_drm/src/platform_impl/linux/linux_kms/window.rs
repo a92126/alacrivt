@@ -236,6 +236,14 @@ impl Window {
         // swap per present.
         if let Err(err) = unsafe { self.present.present(&self.surface) } {
             eprintln!("KMS present failed: {err}");
+            // On EBUSY the previous flip hadn't completed; the frame was
+            // skipped. Request a redraw so its content is re-rendered once
+            // the display is ready.
+            let is_busy =
+                matches!(err, alacritty_kms::Error::Io(e) if e.raw_os_error() == Some(libc::EBUSY));
+            if is_busy {
+                self.request_redraw();
+            }
         }
     }
 
