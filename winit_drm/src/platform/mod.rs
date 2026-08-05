@@ -10,8 +10,10 @@ pub mod ios;
 pub mod macos;
 #[cfg(any(orbital_platform, docsrs))]
 pub mod orbital;
-#[cfg(any(x11_platform, wayland_platform, docsrs))]
+#[cfg(any(x11_platform, wayland_platform, kms_platform, docsrs))]
 pub mod startup_notify;
+#[cfg(any(kms_platform, docsrs))]
+pub mod kms;
 #[cfg(any(wayland_platform, docsrs))]
 pub mod wayland;
 #[cfg(any(web_platform, docsrs))]
@@ -49,9 +51,17 @@ pub mod pump_events;
     x11_platform,
     wayland_platform,
     orbital_platform,
+    kms_platform,
     docsrs
 ))]
 pub mod modifier_supplement;
 
-#[cfg(any(windows_platform, macos_platform, x11_platform, wayland_platform, docsrs))]
+#[cfg(any(
+    windows_platform,
+    macos_platform,
+    x11_platform,
+    wayland_platform,
+    kms_platform,
+    docsrs
+))]
 pub mod scancode;

@@ -24,6 +24,7 @@ version = "0.2.4-dev"
 
 [dependencies]
 ahash = { version = "0.8.6", features = ["no-rng"] }
+alacritty_kms = { path = "../alacritty_kms", optional = true }
 bitflags = "2.2.1"
 clap = { version = "4.2.7", features = ["derive", "env"] }
 copypasta = { version = "0.10.1", default-features = false }
@@ -100,5 +101,10 @@ wayland = [
     "winit/wayland",
     "winit/wayland-dlopen",
     "winit/wayland-csd-adwaita-crossfont",
+]
+drm = [
+    "alacritty_kms",
+    "winit/kms",
+    "glutin/egl",
 ]
 nightly = []

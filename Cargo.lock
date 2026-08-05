@@ -53,6 +53,7 @@ dependencies = [
  "ahash",
  "alacritty_config",
  "alacritty_config_derive",
+ "alacritty_kms",
  "alacritty_terminal",
  "bitflags 2.9.4",
  "clap",

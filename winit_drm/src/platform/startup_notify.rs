@@ -57,14 +57,15 @@ pub trait WindowAttributesExtStartupNotify {
 
 impl EventLoopExtStartupNotify for ActiveEventLoop {
     fn read_token_from_env(&self) -> Option<ActivationToken> {
-        match self.p {
+        let token: std::result::Result<String, std::env::VarError> = match self.p {
             #[cfg(wayland_platform)]
             crate::platform_impl::ActiveEventLoop::Wayland(_) => env::var(WAYLAND_VAR),
             #[cfg(x11_platform)]
             crate::platform_impl::ActiveEventLoop::X(_) => env::var(X11_VAR),
-        }
-        .ok()
-        .map(ActivationToken::from_raw)
+            #[cfg(kms_platform)]
+            crate::platform_impl::ActiveEventLoop::Kms(_) => return None,
+        };
+        token.ok().map(ActivationToken::from_raw)
     }
 }
 
