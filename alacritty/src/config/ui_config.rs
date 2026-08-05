@@ -152,6 +152,13 @@ impl UiConfig {
         &self.keyboard.bindings.0
     }
 
+    /// The keyboard autorepeat parameters `(delay_ms, interval_ms)`.
+    ///
+    /// Used by the DRM/KMS backend to synthesize key repeats.
+    pub fn keyboard_repeat(&self) -> (u64, u64) {
+        (self.keyboard.repeat_delay, self.keyboard.repeat_interval)
+    }
+
     #[inline]
     pub fn mouse_bindings(&self) -> &[MouseBinding] {
         &self.mouse.bindings.0
@@ -170,11 +177,29 @@ impl UiConfig {
 }
 
 /// Keyboard configuration.
-#[derive(ConfigDeserialize, Serialize, Default, Clone, Debug, PartialEq)]
+#[derive(ConfigDeserialize, Serialize, Clone, Debug, PartialEq)]
 struct Keyboard {
     /// Keybindings.
     #[serde(skip_serializing)]
     bindings: KeyBindings,
+
+    /// Delay before the first key repeat after holding a key, in milliseconds.
+    ///
+    /// Used by the DRM/KMS backend, which synthesizes key repeats itself
+    /// (no window system to generate them). Ignored on X11/Wayland.
+    repeat_delay: u64,
+
+    /// Interval between subsequent key repeats, in milliseconds.
+    ///
+    /// See [`repeat_delay`](Self::repeat_delay).
+    repeat_interval: u64,
+}
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        // Matches X11's `xset r rate` defaults (500ms delay, ~30Hz).
+        Self { bindings: Default::default(), repeat_delay: 500, repeat_interval: 33 }
+    }
 }
 
 #[derive(SerdeReplace, Clone, Debug, PartialEq, Eq)]
@@ -733,5 +758,34 @@ mod tests {
                 "Should not match url in string {url_like}, but instead got: {matches:?}"
             )
         }
+    }
+
+    #[test]
+    fn keyboard_repeat_defaults() {
+        let keyboard = Keyboard::default();
+        assert_eq!(keyboard.repeat_delay, 500);
+        assert_eq!(keyboard.repeat_interval, 33);
+    }
+
+    #[test]
+    fn keyboard_repeat_from_toml() {
+        let toml = r#"
+            [keyboard]
+            repeat_delay = 250
+            repeat_interval = 50
+        "#;
+        let config: UiConfig = toml::from_str(toml).unwrap();
+        assert_eq!(config.keyboard_repeat(), (250, 50));
+    }
+
+    #[test]
+    fn keyboard_repeat_partial_toml_uses_defaults() {
+        // Only repeat_delay is set; repeat_interval falls back to default.
+        let toml = r#"
+            [keyboard]
+            repeat_delay = 120
+        "#;
+        let config: UiConfig = toml::from_str(toml).unwrap();
+        assert_eq!(config.keyboard_repeat(), (120, 33));
     }
 }

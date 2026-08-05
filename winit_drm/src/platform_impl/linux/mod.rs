@@ -64,6 +64,8 @@ pub(crate) enum Backend {
 pub(crate) struct PlatformSpecificEventLoopAttributes {
     pub(crate) forced_backend: Option<Backend>,
     pub(crate) any_thread: bool,
+    /// Autorepeat parameters for the KMS backend: `(delay_ms, interval_ms)`.
+    pub(crate) autorepeat: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -841,13 +843,15 @@ impl<T: 'static> EventLoop<T> {
             #[cfg(x11_platform)]
             Backend::X => EventLoop::new_x11_any_thread(),
             #[cfg(kms_platform)]
-            Backend::Kms => EventLoop::new_kms_any_thread(),
+            Backend::Kms => EventLoop::new_kms_any_thread(attributes),
         }
     }
 
     #[cfg(kms_platform)]
-    fn new_kms_any_thread() -> Result<EventLoop<T>, EventLoopError> {
-        linux_kms::EventLoop::new().map(EventLoop::Kms)
+    fn new_kms_any_thread(
+        attributes: &PlatformSpecificEventLoopAttributes,
+    ) -> Result<EventLoop<T>, EventLoopError> {
+        linux_kms::EventLoop::new(attributes.autorepeat).map(EventLoop::Kms)
     }
 
     #[cfg(wayland_platform)]

@@ -1,4 +1,5 @@
-//! KMS-specific extensions for [`WindowAttributes`] and [`Window`].
+//! KMS-specific extensions for [`WindowAttributes`], [`Window`] and
+//! [`EventLoopBuilder`].
 //!
 //! The KMS backend runs directly on a Linux DRM/KMS device with no X11 or
 //! Wayland compositor, so windowing concepts like app-id/WM_CLASS are no-ops
@@ -6,6 +7,7 @@
 //! extensions) so shared code can set a window identity uniformly; the KMS
 //! window ignores it.
 
+use crate::event_loop::EventLoopBuilder;
 use crate::window::{Window, WindowAttributes};
 
 /// Additional methods on [`WindowAttributes`] that are specific to KMS.
@@ -43,5 +45,30 @@ impl WindowExtKms for Window {
     fn present(&self) {
         #[cfg(all(free_unix, kms_platform))]
         self.window.present();
+    }
+}
+
+/// Additional methods on [`EventLoopBuilder`] that are specific to KMS.
+pub trait EventLoopBuilderExtKms {
+    /// Configure keyboard autorepeat parameters for the KMS backend.
+    ///
+    /// KMS has no window system to generate key repeats, so the winit backend
+    /// synthesizes them with a fixed delay/interval. These parameters override
+    /// the defaults (500ms delay, 33ms interval ≈ 30Hz) and are configurable
+    /// from alacritty.toml's `keyboard` section.
+    ///
+    /// Ignored on non-KMS backends.
+    ///
+    /// # Arguments
+    /// * `delay_ms` - Delay before the first repeat after a key is held.
+    /// * `interval_ms` - Interval between subsequent repeats.
+    fn with_autorepeat(&mut self, delay_ms: u64, interval_ms: u64) -> &mut Self;
+}
+
+impl<T> EventLoopBuilderExtKms for EventLoopBuilder<T> {
+    #[inline]
+    fn with_autorepeat(&mut self, delay_ms: u64, interval_ms: u64) -> &mut Self {
+        self.platform_specific.autorepeat = Some((delay_ms, interval_ms));
+        self
     }
 }

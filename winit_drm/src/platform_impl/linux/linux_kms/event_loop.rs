@@ -66,13 +66,22 @@ pub(crate) struct EventLoop<T: 'static> {
     seat: Seat<LibinputContext>,
     /// Key autorepeat state (KMS has no window system to generate repeats).
     key_repeat: Option<KeyRepeatState>,
+    /// Autorepeat delay before the first repeat (milliseconds).
+    repeat_delay_ms: u64,
+    /// Interval between subsequent repeats (milliseconds).
+    repeat_interval_ms: u64,
     /// Whether the loop is currently running.
     loop_running: bool,
 }
 
-/// Autorepeat delay before the first repeat (milliseconds).
+/// Default autorepeat delay before the first repeat (milliseconds).
+///
+/// Matches X11's `xset r rate` default (500ms) for consistency with desktop
+/// behavior; configurable via `keyboard.repeat_delay` in alacritty.toml.
 const KEY_REPEAT_DELAY_MS: u64 = 500;
-/// Interval between subsequent repeats (milliseconds).
+/// Default interval between subsequent repeats (milliseconds).
+///
+/// Matches X11's `xset r rate` default (~30Hz).
 const KEY_REPEAT_INTERVAL_MS: u64 = 33;
 
 /// State for synthesizing key repeats for a held key.
@@ -89,8 +98,14 @@ struct KeyRepeatState {
 
 impl<T: 'static> EventLoop<T> {
     /// Create the KMS event loop: open DRM, create GBM device + surface.
-    pub(crate) fn new() -> Result<EventLoop<T>, EventLoopError> {
+    ///
+    /// `autorepeat` optionally overrides the key repeat parameters
+    /// `(delay_ms, interval_ms)`; defaults are used when `None`.
+    pub(crate) fn new(autorepeat: Option<(u64, u64)>) -> Result<EventLoop<T>, EventLoopError> {
         use super::event_loop_error;
+
+        let (repeat_delay_ms, repeat_interval_ms) =
+            autorepeat.unwrap_or((KEY_REPEAT_DELAY_MS, KEY_REPEAT_INTERVAL_MS));
 
         // 1. Open the DRM device (shared with the presentation path).
         let drm_raw = DrmDevice::open(&DrmDeviceConfig::default())
@@ -185,6 +200,8 @@ impl<T: 'static> EventLoop<T> {
             keyboard: KmsKeyboard::new(),
             seat,
             key_repeat: None,
+            repeat_delay_ms,
+            repeat_interval_ms,
             loop_running: false,
         })
     }
@@ -400,12 +417,13 @@ impl<T: 'static> EventLoop<T> {
                     &self.window_target,
                 );
                 // Schedule the next repeat.
+                let interval = self.repeat_interval_ms;
                 repeat.next_repeat = now
                     + std::time::Duration::from_millis(if repeat.repeating {
-                        KEY_REPEAT_INTERVAL_MS
+                        interval
                     } else {
                         repeat.repeating = true;
-                        KEY_REPEAT_INTERVAL_MS
+                        interval
                     });
                 had_events = true;
             }
@@ -436,7 +454,7 @@ impl<T: 'static> EventLoop<T> {
                         keycode,
                         key_event: event.clone(),
                         next_repeat: std::time::Instant::now()
-                            + std::time::Duration::from_millis(KEY_REPEAT_DELAY_MS),
+                            + std::time::Duration::from_millis(self.repeat_delay_ms),
                         repeating: false,
                     });
                 }
