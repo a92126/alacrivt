@@ -39,6 +39,8 @@ pub(crate) struct Window {
     monitor: MonitorHandle,
     /// Presents rendered frames to the DRM display.
     present: Arc<PresentContext>,
+    /// Set when a redraw is requested; drained by the event loop.
+    redraw_requested: Arc<std::sync::atomic::AtomicBool>,
 }
 
 // SAFETY: `GbmSurface` is `Send + Sync` (verified in alacritty_kms); the
@@ -67,9 +69,17 @@ impl Window {
         display: KmsDisplayHandle,
         monitor: MonitorHandle,
         present: Arc<PresentContext>,
+        redraw_requested: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         let (w, h) = surface.dimensions();
-        Window { surface, display, size: PhysicalSize::new(w, h), monitor, present }
+        Window {
+            surface,
+            display,
+            size: PhysicalSize::new(w, h),
+            monitor,
+            present,
+            redraw_requested,
+        }
     }
 
     pub(crate) fn id(&self) -> crate::platform_impl::linux::WindowId {
@@ -209,7 +219,11 @@ impl Window {
 
     pub(crate) fn request_user_attention(&self, _request_type: Option<UserAttentionType>) {}
 
-    pub(crate) fn request_redraw(&self) {}
+    pub(crate) fn request_redraw(&self) {
+        // Set a flag the event loop drains into a `RedrawRequested` event on
+        // its next poll iteration (KMS has no vsync callback to drive this).
+        self.redraw_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 
     pub(crate) fn pre_present_notify(&self) {}
 
@@ -221,7 +235,7 @@ impl Window {
         // SAFETY: the caller (alacritty's swap_buffers path) guarantees one
         // swap per present.
         if let Err(err) = unsafe { self.present.present(&self.surface) } {
-            tracing::error!("KMS present failed: {err}");
+            eprintln!("KMS present failed: {err}");
         }
     }
 

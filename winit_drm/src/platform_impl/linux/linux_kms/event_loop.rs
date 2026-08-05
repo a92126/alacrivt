@@ -127,14 +127,17 @@ impl<T: 'static> EventLoop<T> {
         // 6. Build the display handle and shared state.
         let display = unsafe { KmsDisplayHandle::new(gbm.raw_device_ptr()) }
             .ok_or_else(|| event_loop_error("null GBM device pointer"))?;
+        let redraw_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let window = Arc::new(Window::from_surface(
             surface.clone(),
             display.clone(),
             monitor.clone(),
             present.clone(),
+            redraw_requested.clone(),
         ));
 
-        let shared = SharedState { display: display.clone(), window: window.clone() };
+        let shared =
+            SharedState { display: display.clone(), window: window.clone(), redraw_requested };
 
         let active = super::ActiveEventLoop {
             shared: RefCell::new(Some(shared)),
@@ -178,12 +181,40 @@ impl<T: 'static> EventLoop<T> {
     where
         F: FnMut(Event<T>, &RootELW),
     {
+        use crate::event::StartCause;
+
         self.loop_running = true;
         self.window_target.p.set_control_flow(ControlFlow::Wait);
+
+        // Initial iteration: emit `NewEvents(Init)` + `Resumed` so the
+        // application can create its initial window (alacritty creates the
+        // window in `StartCause::Init`).
+        callback(Event::NewEvents(StartCause::Init), &self.window_target);
         callback(Event::Resumed, &self.window_target);
+
         while !self.window_target.p.exiting() {
-            // Poll for libinput / user events with a short timeout.
+            // Emit `NewEvents` with the appropriate cause for this iteration.
+            let cause = match self.window_target.p.control_flow() {
+                ControlFlow::Poll => StartCause::Poll,
+                ControlFlow::Wait => StartCause::WaitCancelled {
+                    start: std::time::Instant::now(),
+                    requested_resume: None,
+                },
+                ControlFlow::WaitUntil(deadline) => {
+                    let now = std::time::Instant::now();
+                    if now < deadline {
+                        StartCause::WaitCancelled { start: now, requested_resume: Some(deadline) }
+                    } else {
+                        StartCause::ResumeTimeReached { start: now, requested_resume: deadline }
+                    }
+                },
+            };
+            callback(Event::NewEvents(cause), &self.window_target);
+
+            // Process one round of input / user events.
             self.poll_once(&mut callback);
+            callback(Event::AboutToWait, &self.window_target);
+
             match self.window_target.p.control_flow() {
                 ControlFlow::Poll => continue,
                 ControlFlow::Wait => {
@@ -260,6 +291,19 @@ impl<T: 'static> EventLoop<T> {
             had_events = true;
         }
 
+        // A window's `request_redraw` sets this flag; drain it into a
+        // `RedrawRequested` event (KMS has no vsync callback to drive this).
+        if self.take_redraw_requested() {
+            callback(
+                Event::WindowEvent {
+                    window_id: crate::window::WindowId(self.window_id()),
+                    event: crate::event::WindowEvent::RedrawRequested,
+                },
+                &self.window_target,
+            );
+            had_events = true;
+        }
+
         // Drain libinput events and translate them to winit window events.
         if let Ok(seat_events) = self.seat.poll() {
             if !seat_events.is_empty() {
@@ -303,6 +347,20 @@ impl<T: 'static> EventLoop<T> {
     /// The id of the single KMS window.
     fn window_id(&self) -> crate::platform_impl::linux::WindowId {
         crate::platform_impl::linux::WindowId(1)
+    }
+
+    /// Read and clear the redraw-request flag set by a window.
+    fn take_redraw_requested(&self) -> bool {
+        match &self.window_target.p {
+            crate::platform_impl::linux::ActiveEventLoop::Kms(active) => active
+                .shared
+                .borrow()
+                .as_ref()
+                .map(|s| s.redraw_requested.swap(false, std::sync::atomic::Ordering::SeqCst))
+                .unwrap_or(false),
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
     }
 
     /// Whether a DRM page-flip event is pending on the device fd.

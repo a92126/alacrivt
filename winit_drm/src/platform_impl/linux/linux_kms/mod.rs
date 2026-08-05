@@ -72,4 +72,8 @@ pub(crate) struct SharedState {
     pub(crate) display: KmsDisplayHandle,
     /// The active window, if any.
     pub(crate) window: Arc<Window>,
+    /// Set when a window requests a redraw; the event loop drains it into a
+    /// `RedrawRequested` event. Shared so the single KMS window can signal the
+    /// loop without direct coupling.
+    pub(crate) redraw_requested: Arc<std::sync::atomic::AtomicBool>,
 }
