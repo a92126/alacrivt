@@ -68,14 +68,15 @@ pub(crate) struct EventLoop<T: 'static> {
     input_suspended: bool,
     /// Key autorepeat state (KMS has no window system to generate repeats).
     key_repeat: Option<KeyRepeatState>,
-    /// Autorepeat delay before the first repeat (milliseconds).
-    repeat_delay_ms: u64,
-    /// Interval between subsequent repeats (milliseconds).
-    repeat_interval_ms: u64,
+    /// Shared autorepeat configuration (runtime-updatable on config reload).
+    autorepeat: &'static AutorepeatConfig,
     /// The libseat session (rootless DRM access + VT switching), if available.
     _seat_session: Option<Arc<alacritty_kms::seat::SeatSession>>,
     /// The libseat session state (VT-switch hooks), if available.
     _session_state: Option<SessionState>,
+    /// Eventfd used by the SIGUSR1/SIGUSR2 handlers to notify the event loop
+    /// of a VT switch (drained in `poll_once`).
+    vt_signal_fd: Option<std::os::fd::OwnedFd>,
     /// Whether the loop is currently running.
     loop_running: bool,
 }
@@ -89,6 +90,41 @@ const KEY_REPEAT_DELAY_MS: u64 = 500;
 ///
 /// Matches X11's `xset r rate` default (~30Hz).
 const KEY_REPEAT_INTERVAL_MS: u64 = 33;
+
+/// Process-wide autorepeat configuration.
+///
+/// Stored globally so it can be updated at runtime (e.g. on `alacritty.toml`
+/// reload) without rebuilding the event loop. The KMS event loop reads the
+/// current values on each poll iteration.
+#[derive(Debug)]
+pub(crate) struct AutorepeatConfig {
+    /// Delay before the first repeat (milliseconds).
+    pub delay_ms: std::sync::atomic::AtomicU64,
+    /// Interval between subsequent repeats (milliseconds).
+    pub interval_ms: std::sync::atomic::AtomicU64,
+}
+
+impl AutorepeatConfig {
+    /// Update the autorepeat parameters.
+    pub fn set(&self, delay_ms: u64, interval_ms: u64) {
+        self.delay_ms.store(delay_ms, std::sync::atomic::Ordering::Relaxed);
+        self.interval_ms.store(interval_ms, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Access the process-wide autorepeat configuration (initialized with the
+/// given values on first call).
+pub(crate) fn autorepeat_config(initial: Option<(u64, u64)>) -> &'static AutorepeatConfig {
+    use std::sync::OnceLock;
+    static CONFIG: OnceLock<AutorepeatConfig> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let (delay, interval) = initial.unwrap_or((KEY_REPEAT_DELAY_MS, KEY_REPEAT_INTERVAL_MS));
+        AutorepeatConfig {
+            delay_ms: std::sync::atomic::AtomicU64::new(delay),
+            interval_ms: std::sync::atomic::AtomicU64::new(interval),
+        }
+    })
+}
 
 /// State for synthesizing key repeats for a held key.
 struct KeyRepeatState {
@@ -177,26 +213,65 @@ fn global_session_state() -> &'static std::sync::Mutex<Option<SessionState>> {
     STATE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
+/// Global signal → pipe bridge.
+///
+/// Signal handlers must be async-signal-safe, so they only `write()` a byte
+/// to a pipe (1 = SIGUSR1/resume, 2 = SIGUSR2/suspend); the event loop reads
+/// the pipe and runs the real suspend/resume logic (which takes mutexes and
+/// issues DRM ioctls, neither safe in signal context).
+fn vt_signal_fd() -> &'static std::sync::OnceLock<std::os::fd::OwnedFd> {
+    use std::sync::OnceLock;
+    static FD: OnceLock<std::os::fd::OwnedFd> = OnceLock::new();
+    &FD
+}
+
 /// VT-switch signal handler: SIGUSR1 = VT acquired (resume), SIGUSR2 = VT
-/// released (suspend). Only used when libseat is unavailable.
+/// released (suspend).
+///
+/// Only performs an async-signal-safe `write()` to the pipe; the event loop
+/// drains it and performs the actual session switch.
 extern "C" fn vt_signal_handler(sig: i32) {
-    let state = global_session_state().lock().map(|s| s.clone()).unwrap_or(None);
-    if let Some(state) = state {
-        match sig {
-            libc::SIGUSR1 => state.resume(),
-            libc::SIGUSR2 => state.suspend(),
-            _ => {},
-        }
+    // SAFETY: pipe write is async-signal-safe.
+    let fd = match vt_signal_fd().get() {
+        Some(fd) => fd,
+        None => return,
+    };
+    let byte = match sig {
+        libc::SIGUSR1 => 1u8,
+        libc::SIGUSR2 => 2u8,
+        _ => return,
+    };
+    // SAFETY: write to a valid pipe fd; ignore errors (e.g. full).
+    unsafe {
+        let _ = libc::write(fd.as_raw_fd(), &byte as *const u8 as *const _, 1);
     }
 }
 
 /// Install the SIGUSR1/SIGUSR2 VT-switch signal handlers.
-fn install_vt_signal_handlers() {
-    // SAFETY: the handlers are C-compatible and only touch the global state.
+///
+/// Creates a self-pipe whose read end is returned for the event loop to
+/// poll/drain.
+fn install_vt_signal_handlers() -> std::os::fd::OwnedFd {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    // Create a non-blocking self-pipe used to deliver signals.
+    let mut fds = [0 as libc::c_int; 2];
+    let ret = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if ret < 0 {
+        panic!("pipe2() failed: {}", std::io::Error::last_os_error());
+    }
+    // SAFETY: `fds[0]`/`fds[1]` are valid, owned fds (write end, read end).
+    let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    let _ = vt_signal_fd().set(write_fd);
+
+    // SAFETY: the handlers are C-compatible and only write to the pipe.
     unsafe {
         libc::signal(libc::SIGUSR1, vt_signal_handler as libc::sighandler_t);
         libc::signal(libc::SIGUSR2, vt_signal_handler as libc::sighandler_t);
     }
+
+    read_fd
 }
 
 /// Request a VT switch via the kernel's VT_ACTIVATE ioctl.
@@ -260,8 +335,9 @@ impl<T: 'static> EventLoop<T> {
     pub(crate) fn new(autorepeat: Option<(u64, u64)>) -> Result<EventLoop<T>, EventLoopError> {
         use super::event_loop_error;
 
-        let (repeat_delay_ms, repeat_interval_ms) =
-            autorepeat.unwrap_or((KEY_REPEAT_DELAY_MS, KEY_REPEAT_INTERVAL_MS));
+        // Initialize the process-wide autorepeat config (first caller wins;
+        // later reloads update it via `set_autorepeat`).
+        let autorepeat = autorepeat_config(autorepeat);
 
         // Shared redraw flag: the VT-switch resume path sets it to force a
         // repaint after switching back; poll_once drains it into a
@@ -353,7 +429,7 @@ impl<T: 'static> EventLoop<T> {
             }
             session_state = Some(state);
         }
-        install_vt_signal_handlers();
+        let vt_signal_fd = Some(install_vt_signal_handlers());
 
         // 2. Create the GBM device from the DRM fd.
         let drm_guard = drm.lock().map_err(|_| event_loop_error("DRM device lock poisoned"))?;
@@ -457,10 +533,10 @@ impl<T: 'static> EventLoop<T> {
             seat,
             input_suspended: false,
             key_repeat: None,
-            repeat_delay_ms,
-            repeat_interval_ms,
+            autorepeat,
             _seat_session: seat_session,
             _session_state: session_state,
+            vt_signal_fd,
             loop_running: false,
         })
     }
@@ -573,6 +649,10 @@ impl<T: 'static> EventLoop<T> {
         if let Some(session) = &self._seat_session {
             let _ = session.dispatch(0);
         }
+
+        // Drain SIGUSR1/SIGUSR2 VT-switch notifications (delivered via the
+        // eventfd by the async-signal-safe handler).
+        self.drain_vt_signal();
 
         // Reconcile the libinput suspend/resume state with the VT-switch
         // hooks (SIGUSR/libseat callbacks set the desired state).
@@ -695,7 +775,8 @@ impl<T: 'static> EventLoop<T> {
                     &self.window_target,
                 );
                 // Schedule the next repeat.
-                let interval = self.repeat_interval_ms;
+                let interval =
+                    self.autorepeat.interval_ms.load(std::sync::atomic::Ordering::Relaxed);
                 repeat.next_repeat = now
                     + std::time::Duration::from_millis(if repeat.repeating {
                         interval
@@ -768,7 +849,9 @@ impl<T: 'static> EventLoop<T> {
                         keycode,
                         key_event: event.clone(),
                         next_repeat: std::time::Instant::now()
-                            + std::time::Duration::from_millis(self.repeat_delay_ms),
+                            + std::time::Duration::from_millis(
+                                self.autorepeat.delay_ms.load(std::sync::atomic::Ordering::Relaxed),
+                            ),
                         repeating: false,
                     });
                 }
@@ -799,6 +882,38 @@ impl<T: 'static> EventLoop<T> {
                 .unwrap_or(false),
             #[allow(unreachable_patterns)]
             _ => false,
+        }
+    }
+
+    /// Drain VT-switch notifications from the SIGUSR self-pipe and run the
+    /// session suspend/resume logic on the event loop thread (where mutexes
+    /// and DRM ioctls are safe).
+    fn drain_vt_signal(&mut self) {
+        let Some(fd) = self.vt_signal_fd.as_ref() else { return };
+        let raw = fd.as_raw_fd();
+
+        // Check readability without blocking.
+        let mut pollfd = libc::pollfd { fd: raw, events: libc::POLLIN, revents: 0 };
+        let ret = unsafe { libc::poll(&mut pollfd, 1, 0) };
+        if ret <= 0 || pollfd.revents & libc::POLLIN == 0 {
+            return;
+        }
+
+        // Drain each byte; 1 = SIGUSR1 (resume), 2 = SIGUSR2 (suspend).
+        let state = self._session_state.clone();
+        let Some(state) = state else { return };
+        let mut byte: u8 = 0;
+        loop {
+            // SAFETY: reading a byte from the self-pipe.
+            let n = unsafe { libc::read(raw, &mut byte as *mut u8 as *mut _, 1) };
+            if n <= 0 {
+                break;
+            }
+            match byte {
+                1 => state.resume(),
+                2 => state.suspend(),
+                _ => {},
+            }
         }
     }
 
@@ -1036,6 +1151,11 @@ impl ActiveEventLoop {
         crate::window::CustomCursor {
             inner: crate::platform_impl::linux::PlatformCustomCursor::Kms,
         }
+    }
+
+    /// Update the autorepeat parameters at runtime (config hot-reload).
+    pub(crate) fn set_autorepeat(&self, delay_ms: u64, interval_ms: u64) {
+        autorepeat_config(None).set(delay_ms, interval_ms);
     }
 
     #[allow(dead_code)]

@@ -422,6 +422,12 @@ impl Window {
         self.window.present();
     }
 
+    /// Update the keyboard autorepeat parameters at runtime (config reload).
+    #[cfg(feature = "drm")]
+    pub fn set_autorepeat(&self, delay_ms: u64, interval_ms: u64) {
+        self.window.set_autorepeat(delay_ms, interval_ms);
+    }
+
     pub fn set_theme(&self, theme: Option<Theme>) {
         self.window.set_theme(theme);
     }

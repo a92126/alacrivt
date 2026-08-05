@@ -366,6 +366,18 @@ impl<T> AsRawFd for EventLoop<T> {
 }
 
 impl ActiveEventLoop {
+    /// Update the KMS autorepeat parameters at runtime (config hot-reload).
+    ///
+    /// No-op on non-KMS backends.
+    #[cfg(all(free_unix, kms_platform))]
+    pub(crate) fn set_autorepeat_kms(&self, delay_ms: u64, interval_ms: u64) {
+        match &self.p {
+            platform_impl::ActiveEventLoop::Kms(active) => {
+                active.set_autorepeat(delay_ms, interval_ms);
+            },
+        }
+    }
+
     /// Create the window.
     ///
     /// Possible causes of error include denied permission, incompatible system, and lack of memory.

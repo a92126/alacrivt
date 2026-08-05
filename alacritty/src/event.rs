@@ -366,6 +366,13 @@ impl ApplicationHandler<Event> for Processor {
 
                     for window_context in self.windows.values_mut() {
                         window_context.update_config(self.config.clone());
+
+                        // Hot-reload the KMS autorepeat parameters.
+                        #[cfg(feature = "drm")]
+                        {
+                            let (delay, interval) = self.config.keyboard_repeat();
+                            window_context.display.window.set_autorepeat(delay, interval);
+                        }
                     }
                 }
             },

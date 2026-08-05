@@ -247,6 +247,14 @@ impl Window {
         }
     }
 
+    /// Update the autorepeat parameters at runtime (config hot-reload).
+    ///
+    /// Updates the process-wide autorepeat config; the event loop reads it on
+    /// each poll iteration.
+    pub(crate) fn set_autorepeat(&self, delay_ms: u64, interval_ms: u64) {
+        super::event_loop::autorepeat_config(None).set(delay_ms, interval_ms);
+    }
+
     pub(crate) fn current_monitor(&self) -> Option<MonitorHandle> {
         Some(self.monitor.clone())
     }

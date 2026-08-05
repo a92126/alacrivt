@@ -1,5 +1,5 @@
-//! KMS-specific extensions for [`WindowAttributes`], [`Window`] and
-//! [`EventLoopBuilder`].
+//! KMS-specific extensions for [`WindowAttributes`], [`Window`],
+//! [`EventLoopBuilder`] and [`ActiveEventLoop`].
 //!
 //! The KMS backend runs directly on a Linux DRM/KMS device with no X11 or
 //! Wayland compositor, so windowing concepts like app-id/WM_CLASS are no-ops
@@ -7,7 +7,7 @@
 //! extensions) so shared code can set a window identity uniformly; the KMS
 //! window ignores it.
 
-use crate::event_loop::EventLoopBuilder;
+use crate::event_loop::{ActiveEventLoop, EventLoopBuilder};
 use crate::window::{Window, WindowAttributes};
 
 /// Additional methods on [`WindowAttributes`] that are specific to KMS.
@@ -38,6 +38,16 @@ pub trait WindowExtKms {
     /// must be called exactly once after each swap to keep the display
     /// advancing. On non-KMS backends this is a no-op.
     fn present(&self);
+
+    /// Update the keyboard autorepeat parameters at runtime.
+    ///
+    /// Useful for hot-reloading `alacritty.toml`'s `keyboard` section. Takes
+    /// effect on the next key repeat. On non-KMS backends this is a no-op.
+    ///
+    /// # Arguments
+    /// * `delay_ms` - Delay before the first repeat after a key is held.
+    /// * `interval_ms` - Interval between subsequent repeats.
+    fn set_autorepeat(&self, delay_ms: u64, interval_ms: u64);
 }
 
 impl WindowExtKms for Window {
@@ -45,6 +55,12 @@ impl WindowExtKms for Window {
     fn present(&self) {
         #[cfg(all(free_unix, kms_platform))]
         self.window.present();
+    }
+
+    #[inline]
+    fn set_autorepeat(&self, delay_ms: u64, interval_ms: u64) {
+        #[cfg(all(free_unix, kms_platform))]
+        self.window.set_autorepeat_kms(delay_ms, interval_ms);
     }
 }
 
@@ -70,5 +86,26 @@ impl<T> EventLoopBuilderExtKms for EventLoopBuilder<T> {
     fn with_autorepeat(&mut self, delay_ms: u64, interval_ms: u64) -> &mut Self {
         self.platform_specific.autorepeat = Some((delay_ms, interval_ms));
         self
+    }
+}
+
+/// Additional methods on [`ActiveEventLoop`] that are specific to KMS.
+pub trait ActiveEventLoopExtKms {
+    /// Update the keyboard autorepeat parameters at runtime.
+    ///
+    /// Useful for hot-reloading `alacritty.toml`'s `keyboard` section. Takes
+    /// effect on the next key repeat. No-op on non-KMS backends.
+    ///
+    /// # Arguments
+    /// * `delay_ms` - Delay before the first repeat after a key is held.
+    /// * `interval_ms` - Interval between subsequent repeats.
+    fn set_autorepeat(&self, delay_ms: u64, interval_ms: u64);
+}
+
+impl ActiveEventLoopExtKms for ActiveEventLoop {
+    #[inline]
+    fn set_autorepeat(&self, delay_ms: u64, interval_ms: u64) {
+        #[cfg(all(free_unix, kms_platform))]
+        self.set_autorepeat_kms(delay_ms, interval_ms);
     }
 }

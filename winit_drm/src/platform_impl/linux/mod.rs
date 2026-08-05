@@ -604,6 +604,14 @@ impl Window {
         }
     }
 
+    /// Update the KMS autorepeat parameters at runtime (config hot-reload).
+    #[cfg(kms_platform)]
+    pub(crate) fn set_autorepeat_kms(&self, delay_ms: u64, interval_ms: u64) {
+        match self {
+            Window::Kms(ref window) => window.set_autorepeat(delay_ms, interval_ms),
+        }
+    }
+
     #[inline]
     pub fn current_monitor(&self) -> Option<MonitorHandle> {
         Some(x11_or_wayland!(match self; Window(w) => w.current_monitor()?; as MonitorHandle))
