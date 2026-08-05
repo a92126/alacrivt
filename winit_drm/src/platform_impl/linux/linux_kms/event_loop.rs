@@ -392,7 +392,9 @@ impl<T: 'static> EventLoop<T> {
                                 crate::platform_impl::linux::DeviceId::Kms(DeviceId::dummy()),
                             ),
                             event: repeat_event,
-                            is_synthetic: true,
+                            // Autorepeat is a real key press, not IME/SendEvent
+                            // synthesis: `repeat: true` already flags it.
+                            is_synthetic: false,
                         },
                     },
                     &self.window_target,
