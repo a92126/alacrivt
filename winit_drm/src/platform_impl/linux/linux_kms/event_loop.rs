@@ -71,7 +71,7 @@ pub(crate) struct EventLoop<T: 'static> {
     /// Interval between subsequent repeats (milliseconds).
     repeat_interval_ms: u64,
     /// The libseat session (rootless DRM access + VT switching), if available.
-    _seat_session: Option<alacritty_kms::seat::SeatSession>,
+    _seat_session: Option<Arc<alacritty_kms::seat::SeatSession>>,
     /// The libseat session state (VT-switch hooks), if available.
     _session_state: Option<SessionState>,
     /// Whether the loop is currently running.
@@ -100,11 +100,12 @@ struct KeyRepeatState {
     repeating: bool,
 }
 
-/// Shared session state used by libseat enable/disable callbacks.
+/// Shared session state used by libseat enable/disable callbacks and the
+/// SIGUSR1/SIGUSR2 VT-switch signal handlers.
 ///
-/// The callbacks (invoked from `SeatSession::dispatch`) suspend/resume the
-/// presentation path on VT switches: `disable_seat` releases DRM master and
-/// restores the CRTC; `enable_seat` re-acquires master and resumes rendering.
+/// The callbacks suspend/resume the presentation path on VT switches:
+/// `disable_seat` releases DRM master and restores the CRTC; `enable_seat`
+/// re-acquires master and resumes rendering.
 #[derive(Clone)]
 struct SessionState {
     /// Whether the DRM session is currently active (holds master).
@@ -114,6 +115,26 @@ struct SessionState {
 }
 
 impl SessionState {
+    /// Resume rendering: re-acquire DRM master and re-run first-frame set_crtc.
+    pub(crate) fn resume(&self) {
+        self.active.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(present) = self.present.lock() {
+            if let Some(present) = present.as_ref() {
+                let _ = present.resume();
+            }
+        }
+    }
+
+    /// Suspend rendering: restore CRTC, drop framebuffers and release master.
+    pub(crate) fn suspend(&self) {
+        self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(present) = self.present.lock() {
+            if let Some(present) = present.as_ref() {
+                let _ = present.suspend();
+            }
+        }
+    }
+
     /// Build the libseat enable/disable hooks that drive this state.
     fn hooks(&self) -> alacritty_kms::seat::SeatHooks {
         let enable_state = self.clone();
@@ -121,27 +142,45 @@ impl SessionState {
         alacritty_kms::seat::SeatHooks {
             enable: Arc::new(move || {
                 tracing::info!("libseat enable_seat: resuming rendering");
-                enable_state.active.store(true, std::sync::atomic::Ordering::SeqCst);
-                if let Ok(present) = enable_state.present.lock() {
-                    if let Some(present) = present.as_ref() {
-                        let _ = present.resume();
-                    }
-                }
+                enable_state.resume();
             }),
             disable: Arc::new(move || {
                 tracing::info!("libseat disable_seat: suspending rendering");
-                disable_state.active.store(false, std::sync::atomic::Ordering::SeqCst);
-                // Restore the CRTC, drop framebuffers and release DRM master
-                // so the other VT can take over.
-                if let Ok(present) = disable_state.present.lock() {
-                    if let Some(present) = present.as_ref() {
-                        let _ = present.suspend();
-                    }
-                }
+                disable_state.suspend();
                 // The SeatSession C trampoline acknowledges the disable
                 // (libseat_disable_seat) automatically.
             }),
         }
+    }
+}
+
+/// Global holder for the session state, so the SIGUSR1/SIGUSR2 signal
+/// handlers (which have no closure context) can suspend/resume rendering.
+fn global_session_state() -> &'static std::sync::Mutex<Option<SessionState>> {
+    use std::sync::OnceLock;
+    static STATE: OnceLock<std::sync::Mutex<Option<SessionState>>> = OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// VT-switch signal handler: SIGUSR1 = VT acquired (resume), SIGUSR2 = VT
+/// released (suspend). Only used when libseat is unavailable.
+extern "C" fn vt_signal_handler(sig: i32) {
+    let state = global_session_state().lock().map(|s| s.clone()).unwrap_or(None);
+    if let Some(state) = state {
+        match sig {
+            libc::SIGUSR1 => state.resume(),
+            libc::SIGUSR2 => state.suspend(),
+            _ => {},
+        }
+    }
+}
+
+/// Install the SIGUSR1/SIGUSR2 VT-switch signal handlers.
+fn install_vt_signal_handlers() {
+    // SAFETY: the handlers are C-compatible and only touch the global state.
+    unsafe {
+        libc::signal(libc::SIGUSR1, vt_signal_handler as libc::sighandler_t);
+        libc::signal(libc::SIGUSR2, vt_signal_handler as libc::sighandler_t);
     }
 }
 
@@ -171,7 +210,11 @@ impl<T: 'static> EventLoop<T> {
             // VT-switch hooks is opened; if successful we get a DRM fd and
             // keep the session for dispatch.
             let probe = (|| -> std::result::Result<
-                (alacritty_kms::seat::SeatSession, SessionState, std::os::fd::OwnedFd),
+                (
+                    Arc<alacritty_kms::seat::SeatSession>,
+                    SessionState,
+                    std::os::fd::OwnedFd,
+                ),
                 alacritty_kms::Error,
             > {
                 let state = SessionState {
@@ -180,8 +223,9 @@ impl<T: 'static> EventLoop<T> {
                 };
                 let hooks = state.hooks();
                 let session = alacritty_kms::seat::SeatSession::open(hooks)?;
-                let fd = session.open_device(Path::new(&DrmDeviceConfig::default().path))?;
-                Ok((session, state, fd))
+                let (fd, _device_id) =
+                    session.open_device(Path::new(&DrmDeviceConfig::default().path))?;
+                Ok((Arc::new(session), state, fd))
             })();
 
             if let Ok((session, state, fd)) = probe {
@@ -207,6 +251,22 @@ impl<T: 'static> EventLoop<T> {
         }
         let drm_raw = drm_raw.expect("DRM device must be opened");
         let drm = Arc::new(Mutex::new(drm_raw));
+
+        // If no libseat session was opened (direct root open), fall back to
+        // SIGUSR1/SIGUSR2 VT-switch handling. The global state is filled once
+        // the presentation context exists.
+        if session_state.is_none() {
+            tracing::info!("libseat unavailable; installing SIGUSR1/SIGUSR2 VT handlers");
+            let state = SessionState {
+                active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                present: Arc::new(Mutex::new(None)),
+            };
+            if let Ok(mut global) = global_session_state().lock() {
+                *global = Some(state.clone());
+            }
+            install_vt_signal_handlers();
+            session_state = Some(state);
+        }
 
         // 2. Create the GBM device from the DRM fd.
         let drm_guard = drm.lock().map_err(|_| event_loop_error("DRM device lock poisoned"))?;
@@ -254,10 +314,14 @@ impl<T: 'static> EventLoop<T> {
                 .map_err(|e| event_loop_error(e.to_string()))?,
         );
 
-        // Wire the presentation context into the libseat VT-switch hooks.
+        // Wire the presentation context into the VT-switch hooks (shared by
+        // both the libseat callbacks and the SIGUSR signal handlers).
         if let Some(state) = &session_state {
             if let Ok(mut present_slot) = state.present.lock() {
                 *present_slot = Some(present.clone());
+            }
+            if let Ok(mut global) = global_session_state().lock() {
+                *global = Some(state.clone());
             }
         }
 
@@ -285,8 +349,10 @@ impl<T: 'static> EventLoop<T> {
         let window_target =
             crate::event_loop::ActiveEventLoop { p: active, _marker: std::marker::PhantomData };
 
-        // 7. Create the libinput seat on seat0.
-        let context = LibinputContext::new("seat0").map_err(|e| event_loop_error(e.to_string()))?;
+        // 7. Create the libinput seat on seat0 (rootless device access via
+        // the libseat session when available).
+        let context = LibinputContext::new("seat0", seat_session.clone())
+            .map_err(|e| event_loop_error(e.to_string()))?;
         let seat =
             Seat::with_default_keymap(context).map_err(|e| event_loop_error(e.to_string()))?;
 
