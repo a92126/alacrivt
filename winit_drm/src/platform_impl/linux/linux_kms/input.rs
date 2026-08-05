@@ -198,19 +198,20 @@ impl KmsKeyboard {
                 })
             },
             SeatEvent::Unknown { .. } => None,
-            SeatEvent::Release { keycode, named } => {
-                // Feed release to the state machine so modifiers update.
-                let _ = keycode;
+            SeatEvent::Release { keycode, named, text } => {
+                // Reconstruct the released key from the keycode so the
+                // physical key matches the pressed counterpart, and rebuild
+                // the logical key from the carried character/named mapping.
+                let physical_key = self.physical_key(*keycode);
                 let logical_key = named
                     .and_then(map_named_key)
                     .map(Key::Named)
+                    .or_else(|| (!text.is_empty()).then(|| Key::Character(text.clone().into())))
                     .unwrap_or(Key::Unidentified(crate::keyboard::NativeKey::Unidentified));
                 Some(KmsKeyEvent {
-                    physical_key: PhysicalKey::Unidentified(
-                        crate::keyboard::NativeKeyCode::Unidentified,
-                    ),
+                    physical_key,
                     logical_key,
-                    text: None,
+                    text: (!text.is_empty()).then(|| text.clone().into()),
                     state: ElementState::Released,
                 })
             },
@@ -424,7 +425,11 @@ mod tests {
     #[test]
     fn window_event_from_release() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Release { keycode: 28, named: Some(KmsNamedKey::Enter) };
+        let event = SeatEvent::Release {
+            keycode: 28,
+            named: Some(KmsNamedKey::Enter),
+            text: String::new(),
+        };
         let wev =
             seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
                 .unwrap();
@@ -432,6 +437,24 @@ mod tests {
             WindowEvent::KeyboardInput { event, .. } => {
                 assert_eq!(event.logical_key, Key::Named(NamedKey::Enter));
                 assert_eq!(event.state, ElementState::Released);
+            },
+            other => panic!("expected KeyboardInput, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn window_event_from_character_release() {
+        let mut kb = KmsKeyboard::new();
+        let event = SeatEvent::Release { keycode: 30, named: None, text: "a".into() };
+        let wev =
+            seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
+                .unwrap();
+        match wev {
+            WindowEvent::KeyboardInput { event, .. } => {
+                assert_eq!(event.logical_key, Key::Character("a".into()));
+                assert_eq!(event.text.as_deref(), Some("a"));
+                assert_eq!(event.state, ElementState::Released);
+                assert_eq!(event.physical_key, PhysicalKey::Code(KeyCode::KeyA));
             },
             other => panic!("expected KeyboardInput, got {other:?}"),
         }

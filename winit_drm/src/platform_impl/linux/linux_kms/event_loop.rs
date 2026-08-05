@@ -312,7 +312,7 @@ mod tests {
             SeatEvent::Character { keycode: 30, text: "a".into() },
             SeatEvent::Named(KmsNamedKey::Enter),
             SeatEvent::Unknown { keycode: 192 },
-            SeatEvent::Release { keycode: 30, named: None },
+            SeatEvent::Release { keycode: 30, named: None, text: "a".into() },
         ];
 
         let window_events = translate_seat_events(
@@ -327,6 +327,14 @@ mod tests {
         assert!(matches!(window_events[0], WindowEvent::KeyboardInput { .. }));
         assert!(matches!(window_events[1], WindowEvent::KeyboardInput { .. }));
         assert!(matches!(window_events[2], WindowEvent::KeyboardInput { .. }));
+
+        // The released 'a' must carry the same logical/physical key as pressed.
+        if let WindowEvent::KeyboardInput { event, .. } = &window_events[2] {
+            assert_eq!(event.logical_key, Key::Character("a".into()));
+            assert_eq!(event.state, crate::event::ElementState::Released);
+        } else {
+            panic!("expected KeyboardInput for release");
+        }
     }
 
     #[test]

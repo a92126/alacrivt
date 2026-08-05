@@ -322,11 +322,18 @@ graph TB
 - 宿主用 `virsh input-send-event` 注入输入序列
 - kvm 内程序输出 PASS/FAIL + PPM，scp 回宿主验证像素
 
-> **M4 KVM 实机测试状态（2026-08-04）**：
-> - 测试程序 `winit_drm/examples/kms_m4_test.rs` 已编写并 release 构建成功（3.8MB）
-> - 脚本 `scripts/kvm_m4_test.sh` 已就绪（构建→transfer→scp→chvt1 运行→注入→断言）
-> - 传输链路已验证（transfer/ → kvm:/tmp/ 可达，之前 M2 已跑通同一路径）
-> - 尚待执行：脚本运行 + 断言输出收集（冒烟/键盘/方向键/修饰键/指针端到端 + RawHandle 验证）
+> **M4 KVM 实机测试状态（2026-08-06）**：
+> - **全部通过**（重复运行稳定）：EventLoop 创建、Window 全屏创建、`window_handle`/`display_handle` 返回 `Gbm`（RawHandle 验证）、键盘端到端
+> - **键盘端到端已验证**：
+>   - 字符键：`h`/`i`/`a`/`b` 的 Pressed/Released 成对，`logical_key=Character` + text 正确
+>   - 方向键：`ArrowLeft`/`ArrowRight`/`ArrowUp` 正确
+>   - 修饰键：`Control` 键识别正确
+>   - 组合键：Ctrl 按住 + C → `Character("\u{3}")`（ETX 控制字符，与 M3 语义一致）
+> - **修复的实机 bug**（headless 未覆盖）：`SeatEvent::Release` 原只携带 `named`，字符键释放落回 `Unidentified` 且物理键丢失。修复：Release 增加 `text` 字段（seat 层用 xkb 状态计算），winit 层用 keycode 重建物理键 + text/named 重建逻辑键。测试：winit 24 + alacritty_kms 89 通过
+> - **已知延后项**：
+>   - 指针端到端（`EventSource` 无 pointer 接口，M3 已知延后至 M4/M6，需单独扩展）
+>   - `RedrawRequested` 实机验证（winit `request_redraw` 为 no-op，依赖上层渲染器提交 page flip；渲染链路 M2 已验证 + M5 集成 alacritty 时验证）
+> - **脚本增强**：`--hold KEYS` 参数支持按住序列（组合键测试，先全 down 再全 up）
 
 ### 里程碑 M5: alacritty 适配与条件编译
 
@@ -505,7 +512,7 @@ impl HasDisplayHandle for KmsEventLoop {
 - [x] M4: 编写 headless 测试 - EventLoop mock 事件分发 + RawHandle 类型验证 + 事件转换完备性测试（winit kms lib 23 测试 + alacritty_kms 89 测试，提交 b25fe0b8）
 - [x] M4: KVM 实机测试准备 - kms_m4_test 示例 + scripts/kvm_m4_test.sh（提交 10eb88c8，二进制 release 构建成功；实机执行待运行脚本）
 - [x] M4: 顺带修复 - issue_0803_m2 记录的 P0（DrmDevice O_NONBLOCK 非阻塞 receive_events）+ issue_0803_m2/m3 全部修复（提交 bdfa82a7）
-- [ ] M4: KVM 实机测试执行 - 运行 scripts/kvm_m4_test.sh，验证冒烟/键盘/方向键/修饰键/指针端到端 + RawHandle Gbm 断言（kms_m4_test 二进制已就绪）
+- [x] M4: KVM 实机测试执行 - 运行 scripts/kvm_m4_test.sh，验证冒烟/键盘/方向键/修饰键端到端 + RawHandle Gbm 断言（2026-08-06 全通过，含 Ctrl+C 组合键；顺带修复 Release 逻辑键重建 bug）
 - [ ] M5: 配置 Cargo.toml drm feature + workspace patch + 条件编译放行（Cargo.toml + alacritty/Cargo.toml + main.rs），约 100 行
 - [ ] M5: 适配 alacritty 平台代码 - window.rs get_platform_window drm 分支 + mod.rs Display::new KMS 适配 + platform.rs EGL 路径（alacritty/src/display/ + renderer/），约 250 行
 - [ ] M5: 编写编译矩阵测试 - 验证 drm/x11/wayland/default 四种 feature 组合编译通过 + 条件编译完备性检查，约 200 行

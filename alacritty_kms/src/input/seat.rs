@@ -23,7 +23,11 @@ pub enum SeatEvent {
     /// An unmapped key was pressed (F25+, media keys, ...).
     Unknown { keycode: u32 },
     /// A key was released (keycode + whether it's a named key).
-    Release { keycode: u32, named: Option<crate::xkb::NamedKey> },
+    ///
+    /// `text` carries the character the key would produce under the current
+    /// modifier state (empty for named/non-character keys), so downstream
+    /// consumers can reconstruct the released logical key.
+    Release { keycode: u32, named: Option<crate::xkb::NamedKey>, text: String },
 }
 
 /// A seat: an input device collection bound to a keyboard.
@@ -92,7 +96,14 @@ impl<E: EventSource> Seat<E> {
             KeyState::Released => {
                 self.xkb.update_key(event.keycode, crate::xkb::KeyDirection::Released);
                 let named = self.xkb.key_keysym(event.keycode).pipe(keysym_to_named);
-                SeatEvent::Release { keycode: event.keycode, named }
+                // Mirror the pressed path: non-character keys map to a named
+                // key; printable keys carry their character so the released
+                // logical key can be reconstructed accurately.
+                let text = match named {
+                    Some(_) => String::new(),
+                    None => self.xkb.key_utf8(event.keycode),
+                };
+                SeatEvent::Release { keycode: event.keycode, named, text }
             },
         }
     }

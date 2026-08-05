@@ -26,6 +26,8 @@ LOG="$LOGDIR/kms_m4_run.log"
 # 默认注入 "hi<enter>"
 DEFAULT_KEYS=(h i ret)
 INJECT_KEYS=("${DEFAULT_KEYS[@]}")
+# 按住序列（组合键）：先 down 全部，再 up 全部，如 "ctrl c"
+HOLD_KEYS=()
 TIMEOUT_MS=15000
 EXPECTED_KEYS=0
 
@@ -34,6 +36,10 @@ while [[ $# -gt 0 ]]; do
         --inject)
             shift
             INJECT_KEYS=($1)
+            ;;
+        --hold)
+            shift
+            HOLD_KEYS=($1)
             ;;
         --timeout-ms)
             shift
@@ -58,24 +64,40 @@ podman exec -w /proj drmtty bash -c \
 echo "=== [2/6] 复制二进制到 transfer/ ==="
 mkdir -p "$TRANSFER"
 podman exec -w /proj drmtty bash -c \
-    "cp target/release/examples/kms_m4_test $TRANSFER/kms_m4_test"
+    "cp target/release/examples/kms_m4_test /proj/transfer/kms_m4_test"
 
 echo "=== [3/6] scp 到 kvm ==="
 scp -q "$TRANSFER/kms_m4_test" "kvm:$KVM_BIN"
 
 echo "=== [4/6] kvm 启动测试程序 ==="
-ssh kvm "pkill -f kms_m4_test 2>/dev/null || true; chvt 1; rm -f $LOG; \
+ssh kvm "pkill -x kms_m4_test 2>/dev/null || true; chvt 1; rm -f $LOG; \
     KMS_M4_TIMEOUT_MS=$TIMEOUT_MS KMS_M4_EXPECTED_KEYS=$EXPECTED_KEYS \
-    nohup $KVM_BIN > $LOG 2>&1 & echo started"
+    nohup $KVM_BIN > $LOG 2>&1 < /dev/null & echo started"
 
 # 等待事件循环初始化
 sleep 2
 
-echo "=== [5/6] 宿主注入按键序列: ${INJECT_KEYS[*]} ==="
+echo "=== [5/6] 宿主注入按键序列: ${INJECT_KEYS[*]} ${HOLD_KEYS:+[hold ${HOLD_KEYS[*]}]} ==="
+inject() {
+    local key="$1" down="$2"
+    virsh qemu-monitor-command "$VM" "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"key\",\"data\":{\"down\":$down,\"key\":{\"type\":\"qcode\",\"data\":\"$key\"}}}]}}" > /dev/null
+}
 for key in "${INJECT_KEYS[@]}"; do
-    virsh qemu-monitor-command "$VM" "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"$key\"}}},{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"$key\"}}}]}}" > /dev/null
+    inject "$key" true
+    inject "$key" false
     sleep 0.2
 done
+if [[ ${#HOLD_KEYS[@]} -gt 0 ]]; then
+    for key in "${HOLD_KEYS[@]}"; do
+        inject "$key" true
+        sleep 0.1
+    done
+    sleep 0.3
+    for key in "${HOLD_KEYS[@]}"; do
+        inject "$key" false
+        sleep 0.1
+    done
+fi
 
 echo "=== [6/6] 收集结果 ==="
 # 等待程序超时/退出

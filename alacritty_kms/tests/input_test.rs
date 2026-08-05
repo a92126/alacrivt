@@ -85,7 +85,7 @@ fn release_events_are_flagged() {
     let events = seat.poll().unwrap();
     assert_eq!(events, vec![
         SeatEvent::Character { keycode: 30, text: "a".into() },
-        SeatEvent::Release { keycode: 30, named: None },
+        SeatEvent::Release { keycode: 30, named: None, text: "a".into() },
     ]);
 }
 
@@ -177,9 +177,9 @@ fn caps_lock_toggles_case() {
     let events = seat.poll().unwrap();
     assert_eq!(events, vec![
         SeatEvent::Named(NamedKey::CapsLock),
-        SeatEvent::Release { keycode: 58, named: Some(NamedKey::CapsLock) },
+        SeatEvent::Release { keycode: 58, named: Some(NamedKey::CapsLock), text: String::new() },
         SeatEvent::Character { keycode: 30, text: "A".into() },
-        SeatEvent::Release { keycode: 30, named: None },
+        SeatEvent::Release { keycode: 30, named: None, text: "A".into() },
     ]);
 }
 
@@ -204,11 +204,11 @@ fn full_keyboard_sequence() {
     let events = seat.poll().unwrap();
     assert_eq!(events, vec![
         SeatEvent::Character { keycode: 35, text: "h".into() },
-        SeatEvent::Release { keycode: 35, named: None },
+        SeatEvent::Release { keycode: 35, named: None, text: "h".into() },
         SeatEvent::Character { keycode: 23, text: "i".into() },
-        SeatEvent::Release { keycode: 23, named: None },
+        SeatEvent::Release { keycode: 23, named: None, text: "i".into() },
         SeatEvent::Named(NamedKey::Enter),
-        SeatEvent::Release { keycode: 28, named: Some(NamedKey::Enter) },
+        SeatEvent::Release { keycode: 28, named: Some(NamedKey::Enter), text: String::new() },
     ]);
 }
 
