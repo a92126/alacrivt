@@ -254,8 +254,25 @@ impl<T: 'static> EventLoop<T> {
             let window_id = self.window_id();
             let winit_window_id = crate::window::WindowId(window_id);
             let device_id = DeviceId::dummy();
+            let old_mods = self.keyboard.modifiers();
             let window_events =
                 translate_seat_events(&mut self.keyboard, window_id, device_id, &seat_events);
+
+            // Emit `ModifiersChanged` if the modifier state changed during
+            // this batch of key events (e.g. Ctrl held for a shortcut).
+            let new_mods = self.keyboard.modifiers();
+            if new_mods != old_mods {
+                callback(
+                    Event::WindowEvent {
+                        window_id: winit_window_id,
+                        event: crate::event::WindowEvent::ModifiersChanged(
+                            crate::event::Modifiers::from(new_mods),
+                        ),
+                    },
+                    &self.window_target,
+                );
+            }
+
             for window_event in window_events {
                 callback(
                     Event::WindowEvent { window_id: winit_window_id, event: window_event },
@@ -277,9 +294,7 @@ impl<T: 'static> EventLoop<T> {
     /// Polls the DRM fd with a zero timeout (non-blocking). Consumes any
     /// pending DRM events so repeated calls don't re-fire `RedrawRequested`.
     fn drm_events_pending(&mut self) -> bool {
-        use alacritty_kms::traits::DrmDeviceOps as _;
-
-        let Ok(mut drm) = self.drm.lock() else { return false };
+        let Ok(drm) = self.drm.lock() else { return false };
         let Some(fd) = drm.raw_fd() else { return false };
 
         let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -289,7 +304,7 @@ impl<T: 'static> EventLoop<T> {
         }
 
         // Drain pending DRM events so the fd doesn't stay readable.
-        let events = alacritty_kms::kms::page_flip::receive_events(&mut *drm);
+        let events = alacritty_kms::kms::page_flip::receive_events(&drm);
         let has_flip =
             events.iter().any(|e| matches!(e, alacritty_kms::kms::DrmEvent::PageFlip { .. }));
         tracing::trace!("DRM events drained: {events:?}");

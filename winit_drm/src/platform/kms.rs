@@ -45,4 +45,3 @@ impl WindowExtKms for Window {
         self.window.present();
     }
 }
-

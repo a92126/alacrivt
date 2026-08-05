@@ -154,10 +154,12 @@ fn map_named_key(key: KmsNamedKey) -> Option<NamedKey> {
 /// A minimal xkb-based keyboard translator.
 ///
 /// Owns an `XkbState` and translates Linux keycodes to winit key events.
+/// Also tracks the current modifier state for `ModifiersChanged` events.
 pub(crate) struct KmsKeyboard {
-    /// The XKB state machine (used for modifier tracking in the KVM phase).
-    #[allow(dead_code)]
+    /// The XKB state machine (tracks modifiers + key translation).
     state: XkbState,
+    /// The current modifier state.
+    mods: crate::keyboard::ModifiersState,
 }
 
 impl KmsKeyboard {
@@ -165,12 +167,66 @@ impl KmsKeyboard {
     pub(crate) fn new() -> Self {
         let keymap = XkbKeymap::default_keymap().expect("failed to load default keymap");
         let state = XkbState::new(&keymap).expect("failed to create xkb state");
-        KmsKeyboard { state }
+        KmsKeyboard { state, mods: crate::keyboard::ModifiersState::empty() }
+    }
+
+    /// Feed a key event into the xkb state machine and refresh modifiers.
+    fn update_modifiers(&mut self, event: &SeatEvent) {
+        // Feed the xkb state machine so modifier state stays accurate for
+        // keys that carry a keycode (characters and releases).
+        if let (Some(keycode), Some(direction)) = (event.keycode(), event.direction()) {
+            self.state.update_key(keycode, direction);
+        }
+
+        // Modifier keys are reported by the seat as `Named`/`Release` without
+        // a keycode, so derive their state directly from the event.
+        use KmsNamedKey::*;
+        let named = match event {
+            SeatEvent::Named(named) => Some(*named),
+            SeatEvent::Release { named, .. } => *named,
+            _ => None,
+        };
+        if let Some(named) = named {
+            match named {
+                Control => {
+                    self.mods.set(
+                        crate::keyboard::ModifiersState::CONTROL,
+                        matches!(event, SeatEvent::Named(_)),
+                    );
+                },
+                Shift => {
+                    self.mods.set(
+                        crate::keyboard::ModifiersState::SHIFT,
+                        matches!(event, SeatEvent::Named(_)),
+                    );
+                },
+                Alt => {
+                    self.mods.set(
+                        crate::keyboard::ModifiersState::ALT,
+                        matches!(event, SeatEvent::Named(_)),
+                    );
+                },
+                Super | Meta => {
+                    self.mods.set(
+                        crate::keyboard::ModifiersState::SUPER,
+                        matches!(event, SeatEvent::Named(_)),
+                    );
+                },
+                _ => {},
+            }
+        }
+    }
+
+    /// The current modifier state.
+    pub(crate) fn modifiers(&self) -> crate::keyboard::ModifiersState {
+        self.mods
     }
 
     /// Translate a seat event into a winit keyboard event (or None).
     #[allow(dead_code)]
     pub(crate) fn translate(&mut self, event: &SeatEvent) -> Option<KmsKeyEvent> {
+        self.update_modifiers(event);
+
         match event {
             SeatEvent::Character { keycode, text } => {
                 // Reconstruct the physical key from the keycode so the
@@ -314,6 +370,9 @@ pub(crate) fn seat_event_to_window_event(
         SeatEvent::Character { .. } | SeatEvent::Named(_) | SeatEvent::Release { .. } => {
             let key_event = keyboard.translate(event)?;
             let KmsKeyEvent { physical_key, logical_key, text, state } = key_event;
+            // `text_with_all_modifiers` carries the character including Ctrl
+            // effects (e.g. Ctrl+C -> 0x03), matching the seat's translation.
+            let text_with_all_modifiers = text.clone();
             Some(WindowEvent::KeyboardInput {
                 device_id: crate::event::DeviceId(crate::platform_impl::linux::DeviceId::Kms(
                     device_id,
@@ -326,7 +385,7 @@ pub(crate) fn seat_event_to_window_event(
                     state,
                     repeat: false,
                     platform_specific: crate::platform_impl::linux::KeyEventExtra {
-                        text_with_all_modifiers: None,
+                        text_with_all_modifiers,
                         key_without_modifiers: logical_key,
                     },
                 },
@@ -501,5 +560,57 @@ mod tests {
         let translated = kb.translate(&event).unwrap();
         assert_eq!(translated.logical_key, Key::Character("\u{3}".into()));
         assert_eq!(translated.physical_key, PhysicalKey::Code(KeyCode::KeyC));
+    }
+
+    #[test]
+    fn modifier_tracking_on_ctrl_press_release() {
+        let mut kb = KmsKeyboard::new();
+        assert!(kb.modifiers().is_empty());
+
+        // Ctrl press -> CONTROL modifier active.
+        kb.translate(&SeatEvent::Named(KmsNamedKey::Control)).unwrap();
+        assert!(kb.modifiers().contains(crate::keyboard::ModifiersState::CONTROL));
+
+        // Ctrl release -> CONTROL modifier cleared.
+        kb.translate(&SeatEvent::Release {
+            keycode: 29,
+            named: Some(KmsNamedKey::Control),
+            text: String::new(),
+        })
+        .unwrap();
+        assert!(kb.modifiers().is_empty());
+    }
+
+    #[test]
+    fn modifier_tracking_on_shift_press_release() {
+        let mut kb = KmsKeyboard::new();
+        kb.translate(&SeatEvent::Named(KmsNamedKey::Shift)).unwrap();
+        assert!(kb.modifiers().contains(crate::keyboard::ModifiersState::SHIFT));
+
+        kb.translate(&SeatEvent::Release {
+            keycode: 42,
+            named: Some(KmsNamedKey::Shift),
+            text: String::new(),
+        })
+        .unwrap();
+        assert!(!kb.modifiers().contains(crate::keyboard::ModifiersState::SHIFT));
+    }
+
+    #[test]
+    fn text_with_all_modifiers_carries_control_char() {
+        // Ctrl+C: the seat translates 'c' under ctrl to 0x03; winit must
+        // expose that same character via `text_with_all_modifiers`.
+        let mut kb = KmsKeyboard::new();
+        let event = SeatEvent::Character { keycode: 46, text: "\u{3}".into() };
+        let wev =
+            seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
+                .unwrap();
+        match wev {
+            WindowEvent::KeyboardInput { event, .. } => {
+                use crate::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                assert_eq!(event.text_with_all_modifiers(), Some("\u{3}"));
+            },
+            other => panic!("expected KeyboardInput, got {other:?}"),
+        }
     }
 }

@@ -30,6 +30,28 @@ pub enum SeatEvent {
     Release { keycode: u32, named: Option<crate::xkb::NamedKey>, text: String },
 }
 
+impl SeatEvent {
+    /// The evdev keycode this event refers to, if any.
+    pub fn keycode(&self) -> Option<u32> {
+        match self {
+            SeatEvent::Character { keycode, .. }
+            | SeatEvent::Unknown { keycode }
+            | SeatEvent::Release { keycode, .. } => Some(*keycode),
+            SeatEvent::Named(_) => None,
+        }
+    }
+
+    /// The key direction (press or release), if the event has one.
+    pub fn direction(&self) -> Option<crate::xkb::KeyDirection> {
+        use crate::xkb::KeyDirection;
+        match self {
+            SeatEvent::Character { .. } | SeatEvent::Named(_) => Some(KeyDirection::Pressed),
+            SeatEvent::Release { .. } => Some(KeyDirection::Released),
+            SeatEvent::Unknown { .. } => None,
+        }
+    }
+}
+
 /// A seat: an input device collection bound to a keyboard.
 ///
 /// Owns the libinput context (via the [`EventSource`] abstraction) and the
