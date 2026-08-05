@@ -56,6 +56,9 @@ pub enum Error {
 
     /// libseat event dispatch failed.
     SeatDispatchFailed(i32),
+
+    /// libseat session switch (VT switch) failed.
+    SeatSwitchFailed(i32),
 }
 
 impl fmt::Display for Error {
@@ -83,6 +86,9 @@ impl fmt::Display for Error {
             },
             Error::SeatCloseFailed(code) => write!(f, "libseat_close_device failed (code {code})"),
             Error::SeatDispatchFailed(code) => write!(f, "libseat_dispatch failed (code {code})"),
+            Error::SeatSwitchFailed(code) => {
+                write!(f, "libseat_switch_session failed (code {code})")
+            },
         }
     }
 }

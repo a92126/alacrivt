@@ -184,6 +184,59 @@ fn install_vt_signal_handlers() {
     }
 }
 
+/// Request a VT switch via the kernel's VT_ACTIVATE ioctl.
+///
+/// Used when libseat is unavailable (no seat manager). Opens `/dev/tty0` and
+/// issues VT_ACTIVATE + VT_WAITACTIVE to switch to `vt`.
+fn kernel_vt_switch(vt: i32) -> Result<(), String> {
+    // VT_ACTIVATE / VT_WAITACTIVE ioctl codes (linux/vt.h).
+    const VT_ACTIVATE: libc::c_ulong = 0x5606;
+    const VT_WAITACTIVE: libc::c_ulong = 0x5607;
+
+    let tty0_path = std::ffi::CString::new("/dev/tty0").expect("no NUL in path");
+    let fd = unsafe { libc::open(tty0_path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(format!("open /dev/tty0: {}", std::io::Error::last_os_error()));
+    }
+
+    // SAFETY: `fd` is a valid tty fd.
+    let ret = unsafe { libc::ioctl(fd, VT_ACTIVATE, vt) };
+    if ret < 0 {
+        let err = std::io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        return Err(format!("VT_ACTIVATE({vt}): {err}"));
+    }
+
+    // Wait for the switch to complete.
+    let ret = unsafe { libc::ioctl(fd, VT_WAITACTIVE, vt) };
+    unsafe { libc::close(fd) };
+    if ret < 0 {
+        return Err(format!("VT_WAITACTIVE({vt}): {}", std::io::Error::last_os_error()));
+    }
+
+    Ok(())
+}
+
+/// Map a function key (F1..F12) to its VT number (1..12).
+fn physical_function_key_vt(key: crate::keyboard::PhysicalKey) -> i32 {
+    use crate::keyboard::{KeyCode, PhysicalKey};
+    match key {
+        PhysicalKey::Code(KeyCode::F1) => 1,
+        PhysicalKey::Code(KeyCode::F2) => 2,
+        PhysicalKey::Code(KeyCode::F3) => 3,
+        PhysicalKey::Code(KeyCode::F4) => 4,
+        PhysicalKey::Code(KeyCode::F5) => 5,
+        PhysicalKey::Code(KeyCode::F6) => 6,
+        PhysicalKey::Code(KeyCode::F7) => 7,
+        PhysicalKey::Code(KeyCode::F8) => 8,
+        PhysicalKey::Code(KeyCode::F9) => 9,
+        PhysicalKey::Code(KeyCode::F10) => 10,
+        PhysicalKey::Code(KeyCode::F11) => 11,
+        PhysicalKey::Code(KeyCode::F12) => 12,
+        _ => 0,
+    }
+}
+
 impl<T: 'static> EventLoop<T> {
     /// Create the KMS event loop: open DRM, create GBM device + surface.
     ///
@@ -256,10 +309,16 @@ impl<T: 'static> EventLoop<T> {
         let drm_raw = drm_raw.expect("DRM device must be opened");
         let drm = Arc::new(Mutex::new(drm_raw));
 
-        // If no libseat session was opened (direct root open), fall back to
-        // SIGUSR1/SIGUSR2 VT-switch handling. The global state is filled once
-        // the presentation context exists.
-        if session_state.is_none() {
+        // Always install SIGUSR1/SIGUSR2 VT-switch handling as a general
+        // fallback: it covers the direct-open case and also catches VT
+        // switches that a seat manager might not deliver (e.g. the builtin
+        // backend). The global state is filled once the presentation context
+        // exists.
+        if let Some(state) = &session_state {
+            if let Ok(mut global) = global_session_state().lock() {
+                *global = Some(state.clone());
+            }
+        } else {
             tracing::info!("libseat unavailable; installing SIGUSR1/SIGUSR2 VT handlers");
             let state = SessionState {
                 active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -268,9 +327,9 @@ impl<T: 'static> EventLoop<T> {
             if let Ok(mut global) = global_session_state().lock() {
                 *global = Some(state.clone());
             }
-            install_vt_signal_handlers();
             session_state = Some(state);
         }
+        install_vt_signal_handlers();
 
         // 2. Create the GBM device from the DRM fd.
         let drm_guard = drm.lock().map_err(|_| event_loop_error("DRM device lock poisoned"))?;
@@ -538,6 +597,7 @@ impl<T: 'static> EventLoop<T> {
                     if let crate::event::WindowEvent::KeyboardInput { event, .. } = &window_event {
                         let keycode = seat_event.keycode();
                         self.update_key_repeat(&mut key_repeat, keycode, event, seat_event);
+                        self.handle_vt_switch(event);
                     }
                     window_events.push(window_event);
                 }
@@ -606,6 +666,46 @@ impl<T: 'static> EventLoop<T> {
         callback(Event::AboutToWait, &self.window_target);
 
         had_events
+    }
+
+    /// Handle Ctrl+Alt+F1..F12: switch to the corresponding virtual terminal.
+    ///
+    /// Uses libseat (`libseat_switch_session`) when a seat manager is
+    /// available, otherwise falls back to the kernel `VT_ACTIVATE` ioctl.
+    fn handle_vt_switch(&self, event: &crate::event::KeyEvent) {
+        use crate::event::ElementState;
+        use crate::keyboard::ModifiersState;
+
+        // Only on a fresh key press.
+        if event.state != ElementState::Pressed || event.repeat {
+            return;
+        }
+
+        // Require Ctrl+Alt held (matching the conventional VT switch chord).
+        let mods = self.keyboard.modifiers();
+        if !mods.contains(ModifiersState::CONTROL) || !mods.contains(ModifiersState::ALT) {
+            return;
+        }
+
+        // Detect the function key by physical code: logical_key can become
+        // `Unidentified` under the Ctrl+Alt chord.
+        let vt = physical_function_key_vt(event.physical_key);
+        if vt == 0 {
+            return;
+        }
+
+        if let Some(session) = &self._seat_session {
+            eprintln!("[kms] Ctrl+Alt+F{vt}: libseat_switch_session");
+            match session.switch_session(vt) {
+                Ok(()) => tracing::info!("VT switch to tty{vt} via libseat"),
+                Err(e) => tracing::warn!("libseat_switch_session({vt}) failed: {e}"),
+            }
+        } else {
+            eprintln!("[kms] Ctrl+Alt+F{vt}: kernel VT_ACTIVATE");
+            if let Err(e) = kernel_vt_switch(vt) {
+                tracing::warn!("kernel VT_ACTIVATE({vt}) failed: {e}");
+            }
+        }
     }
 
     /// Update the held-key state used for autorepeat.

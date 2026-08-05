@@ -156,6 +156,21 @@ impl SeatSession {
         Ok(())
     }
 
+    /// Request a VT switch to the given virtual terminal number.
+    ///
+    /// Used to implement Ctrl+Alt+F1..F12. Delegates to the seat manager
+    /// (logind/seatd) which performs the actual VT switch.
+    pub fn switch_session(&self, vt: i32) -> Result<()> {
+        // SAFETY: `self.seat` is valid.
+        let ret = unsafe { libseat_sys::libseat_switch_session(self.seat, vt) };
+        if ret < 0 {
+            return Err(Error::SeatSwitchFailed(
+                std::io::Error::last_os_error().raw_os_error().unwrap_or(-1),
+            ));
+        }
+        Ok(())
+    }
+
     /// The seat name (e.g. "seat0").
     pub fn seat_name(&self) -> String {
         // SAFETY: the returned pointer is valid for the seat's lifetime.
