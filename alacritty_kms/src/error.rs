@@ -44,6 +44,18 @@ pub enum Error {
 
     /// A page flip request was submitted while another flip is still pending.
     FlipPending,
+
+    /// libseat could not open a seat session.
+    SeatOpenFailed(i32),
+
+    /// libseat could not open a device.
+    SeatDeviceOpenFailed(i32),
+
+    /// libseat could not close a device.
+    SeatCloseFailed(i32),
+
+    /// libseat event dispatch failed.
+    SeatDispatchFailed(i32),
 }
 
 impl fmt::Display for Error {
@@ -65,6 +77,12 @@ impl fmt::Display for Error {
             Error::FlipPending => {
                 write!(f, "A page flip is already pending for this CRTC")
             },
+            Error::SeatOpenFailed(code) => write!(f, "libseat_open_seat failed (code {code})"),
+            Error::SeatDeviceOpenFailed(code) => {
+                write!(f, "libseat_open_device failed (code {code})")
+            },
+            Error::SeatCloseFailed(code) => write!(f, "libseat_close_device failed (code {code})"),
+            Error::SeatDispatchFailed(code) => write!(f, "libseat_dispatch failed (code {code})"),
         }
     }
 }

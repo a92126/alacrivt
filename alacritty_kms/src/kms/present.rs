@@ -141,6 +141,58 @@ impl PresentContext {
 
         Ok(())
     }
+
+    /// Suspend presentation: restore the original CRTC state, release DRM
+    /// master and drop our framebuffers so another VT/session can take over.
+    ///
+    /// Called from the libseat `disable_seat` callback on a VT switch away.
+    pub fn suspend(&self) -> Result<()> {
+        let device = self
+            .device
+            .lock()
+            .map_err(|_| Error::InvalidState("DRM device lock poisoned".into()))?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::InvalidState("present state lock poisoned".into()))?;
+
+        // Restore the pre-takeover CRTC state and drop our framebuffer so the
+        // other VT can scan out the console.
+        if let Some(saved) = state.saved_crtc.take() {
+            let _ = device.restore_crtc(saved);
+        }
+        if let Some((fb, _buffer)) = state.current_fb.take() {
+            let _ = device.destroy_framebuffer(fb);
+        }
+
+        // Hand DRM master to the other VT.
+        use crate::traits::DrmDeviceOps as _;
+        let _ = device.release_master();
+
+        state.initialized = false;
+        log::info!("KMS present suspended (VT switched away)");
+
+        Ok(())
+    }
+
+    /// Resume presentation after a VT switch back.
+    ///
+    /// Re-acquires DRM master; the next [`PresentContext::present`] re-runs
+    /// the first-frame `set_crtc` path. Called from the libseat `enable_seat`
+    /// callback.
+    pub fn resume(&self) -> Result<()> {
+        if let Ok(device) = self.device.lock() {
+            use crate::traits::DrmDeviceOps as _;
+            let _ = device.acquire_master();
+        }
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::InvalidState("present state lock poisoned".into()))?;
+        state.initialized = false;
+        log::info!("KMS present resumed (VT switched back)");
+        Ok(())
+    }
 }
 
 impl Drop for PresentContext {

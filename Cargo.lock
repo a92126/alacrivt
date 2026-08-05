@@ -120,6 +120,7 @@ dependencies = [
  "input",
  "khronos-egl",
  "libc",
+ "libseat-sys",
  "log",
  "raw-window-handle 0.6.2",
  "udev",
@@ -1220,6 +1221,15 @@ dependencies = [
  "bitflags 2.9.4",
  "libc",
  "redox_syscall 0.5.18",
+]
+
+[[package]]
+name = "libseat-sys"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134621e50557e8698a96ccff3eadbc6f4b449d5d12f8aa48fcef8d40b4b02725"
+dependencies = [
+ "pkg-config",
 ]
 
 [[package]]

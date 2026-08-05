@@ -17,6 +17,7 @@ pub mod error;
 pub mod gbm;
 pub mod input;
 pub mod kms;
+pub mod seat;
 pub mod traits;
 pub mod xkb;
 

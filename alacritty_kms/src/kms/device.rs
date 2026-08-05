@@ -66,7 +66,7 @@ pub struct DrmDevice {
     /// The inner DRM card wrapper.
     card: Option<Card>,
     /// Whether we hold DRM master privileges.
-    is_master: bool,
+    is_master: std::sync::atomic::AtomicBool,
 }
 
 // SAFETY: The underlying `Card` is an `OwnedFd`. DRM ioctls are safe to
@@ -100,26 +100,14 @@ impl DrmDevice {
 
         log::info!("Opened DRM device: {} (fd={})", config.path, card.as_fd().as_raw_fd());
 
-        let mut device = DrmDevice { card: Some(card), is_master: false };
+        let mut device =
+            DrmDevice { card: Some(card), is_master: std::sync::atomic::AtomicBool::new(false) };
 
         if config.acquire_master {
-            device.acquire_master_mut()?;
+            device.acquire_master()?;
         }
 
         Ok(device)
-    }
-
-    /// Acquire DRM master privileges (mutable version for internal use).
-    fn acquire_master_mut(&mut self) -> Result<()> {
-        let card =
-            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
-        card.acquire_master_lock().map_err(|e| {
-            log::error!("Failed to acquire DRM master: {e}");
-            Error::MasterAcquireFailed
-        })?;
-        self.is_master = true;
-        log::info!("Acquired DRM master privileges");
-        Ok(())
     }
 
     /// Returns the raw file descriptor of the DRM device.
@@ -129,7 +117,7 @@ impl DrmDevice {
 
     /// Whether this process currently holds DRM master privileges.
     pub fn is_master(&self) -> bool {
-        self.is_master
+        self.is_master.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Enumerate all connectors on the device and return their info.
@@ -161,6 +149,26 @@ impl DrmDevice {
     /// Returns a reference to the inner card for direct drm-rs API access.
     pub(crate) fn inner(&self) -> Result<&Card> {
         self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))
+    }
+
+    /// Build a `DrmDevice` from an already-open fd.
+    ///
+    /// Used with [`crate::seat::SeatSession::open_device`], which returns a
+    /// DRM fd with permissions granted by the seat manager (rootless access).
+    pub fn open_with_fd(fd: std::os::unix::io::OwnedFd) -> Result<Self> {
+        let card = Card(fd);
+
+        // Set O_NONBLOCK so `receive_events` returns immediately when no
+        // events are pending instead of blocking the event loop.
+        let flags = unsafe { libc::fcntl(card.as_fd().as_raw_fd(), libc::F_GETFL) };
+        if flags >= 0 {
+            unsafe {
+                libc::fcntl(card.as_fd().as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+            };
+        }
+
+        log::info!("Opened DRM device (libseat fd={})", card.as_fd().as_raw_fd());
+        Ok(DrmDevice { card: Some(card), is_master: std::sync::atomic::AtomicBool::new(false) })
     }
 
     /// Save the current CRTC scanout state so it can be restored later.
@@ -250,6 +258,7 @@ impl DrmDeviceOps for DrmDevice {
         let card =
             self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         card.acquire_master_lock().map_err(|_| Error::MasterAcquireFailed)?;
+        self.is_master.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -257,6 +266,7 @@ impl DrmDeviceOps for DrmDevice {
         let card =
             self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
         card.release_master_lock().map_err(Error::from)?;
+        self.is_master.store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -363,7 +373,7 @@ impl DrmDeviceOps for DrmDevice {
 
 impl Drop for DrmDevice {
     fn drop(&mut self) {
-        if self.is_master {
+        if self.is_master.load(std::sync::atomic::Ordering::SeqCst) {
             if let Some(card) = &self.card {
                 let _ = card.release_master_lock();
                 log::debug!("Released DRM master privileges on drop");
