@@ -20,7 +20,7 @@ use alacritty_kms::gbm::{GbmDevice, GbmSurface};
 use alacritty_kms::input::{LibinputContext, Seat};
 use alacritty_kms::kms::{DrmDevice, PresentContext};
 
-use super::input::KmsKeyboard;
+use super::input::{event_is_modifier, KmsKeyboard};
 use super::monitor::MonitorHandle;
 use super::raw_handle::KmsDisplayHandle;
 use super::window::{DeviceId, Window};
@@ -64,8 +64,27 @@ pub(crate) struct EventLoop<T: 'static> {
     keyboard: KmsKeyboard,
     /// The libinput seat (input events).
     seat: Seat<LibinputContext>,
+    /// Key autorepeat state (KMS has no window system to generate repeats).
+    key_repeat: Option<KeyRepeatState>,
     /// Whether the loop is currently running.
     loop_running: bool,
+}
+
+/// Autorepeat delay before the first repeat (milliseconds).
+const KEY_REPEAT_DELAY_MS: u64 = 500;
+/// Interval between subsequent repeats (milliseconds).
+const KEY_REPEAT_INTERVAL_MS: u64 = 33;
+
+/// State for synthesizing key repeats for a held key.
+struct KeyRepeatState {
+    /// The evdev keycode of the held key.
+    keycode: u32,
+    /// The key event template to resend with `repeat: true`.
+    key_event: crate::event::KeyEvent,
+    /// When the next repeat should fire.
+    next_repeat: std::time::Instant,
+    /// Whether the initial delay has elapsed (repeat interval applies after).
+    repeating: bool,
 }
 
 impl<T: 'static> EventLoop<T> {
@@ -165,6 +184,7 @@ impl<T: 'static> EventLoop<T> {
             _egl: egl,
             keyboard: KmsKeyboard::new(),
             seat,
+            key_repeat: None,
             loop_running: false,
         })
     }
@@ -313,8 +333,25 @@ impl<T: 'static> EventLoop<T> {
             let winit_window_id = crate::window::WindowId(window_id);
             let device_id = DeviceId::dummy();
             let old_mods = self.keyboard.modifiers();
-            let window_events =
-                translate_seat_events(&mut self.keyboard, window_id, device_id, &seat_events);
+
+            // Track the held key for autorepeat as events are translated.
+            let mut key_repeat = self.key_repeat.take();
+            let mut window_events = Vec::new();
+            for seat_event in &seat_events {
+                if let Some(window_event) = super::input::seat_event_to_window_event(
+                    &mut self.keyboard,
+                    window_id,
+                    device_id,
+                    seat_event,
+                ) {
+                    if let crate::event::WindowEvent::KeyboardInput { event, .. } = &window_event {
+                        let keycode = seat_event.keycode();
+                        self.update_key_repeat(&mut key_repeat, keycode, event, seat_event);
+                    }
+                    window_events.push(window_event);
+                }
+            }
+            self.key_repeat = key_repeat;
 
             // Emit `ModifiersChanged` if the modifier state changed during
             // this batch of key events (e.g. Ctrl held for a shortcut).
@@ -339,9 +376,76 @@ impl<T: 'static> EventLoop<T> {
             }
         }
 
+        // Synthesize key repeats for a held key.
+        let repeat_window_id = crate::window::WindowId(self.window_id());
+        if let Some(repeat) = self.key_repeat.as_mut() {
+            let now = std::time::Instant::now();
+            if now >= repeat.next_repeat {
+                // Re-emit the key with `repeat: true`.
+                let mut repeat_event = repeat.key_event.clone();
+                repeat_event.repeat = true;
+                callback(
+                    Event::WindowEvent {
+                        window_id: repeat_window_id,
+                        event: crate::event::WindowEvent::KeyboardInput {
+                            device_id: crate::event::DeviceId(
+                                crate::platform_impl::linux::DeviceId::Kms(DeviceId::dummy()),
+                            ),
+                            event: repeat_event,
+                            is_synthetic: true,
+                        },
+                    },
+                    &self.window_target,
+                );
+                // Schedule the next repeat.
+                repeat.next_repeat = now
+                    + std::time::Duration::from_millis(if repeat.repeating {
+                        KEY_REPEAT_INTERVAL_MS
+                    } else {
+                        repeat.repeating = true;
+                        KEY_REPEAT_INTERVAL_MS
+                    });
+                had_events = true;
+            }
+        }
+
         callback(Event::AboutToWait, &self.window_target);
 
         had_events
+    }
+
+    /// Update the held-key state used for autorepeat.
+    fn update_key_repeat(
+        &self,
+        key_repeat: &mut Option<KeyRepeatState>,
+        keycode: Option<u32>,
+        event: &crate::event::KeyEvent,
+        seat_event: &alacritty_kms::input::SeatEvent,
+    ) {
+        let Some(keycode) = keycode else { return };
+
+        match seat_event {
+            alacritty_kms::input::SeatEvent::Character { .. }
+            | alacritty_kms::input::SeatEvent::Named { .. } => {
+                // A key was pressed: start (or restart) autorepeat unless it's
+                // a modifier, which never repeats.
+                if !event_is_modifier(event) {
+                    *key_repeat = Some(KeyRepeatState {
+                        keycode,
+                        key_event: event.clone(),
+                        next_repeat: std::time::Instant::now()
+                            + std::time::Duration::from_millis(KEY_REPEAT_DELAY_MS),
+                        repeating: false,
+                    });
+                }
+            },
+            alacritty_kms::input::SeatEvent::Release { .. } => {
+                if key_repeat.as_ref().map(|r| r.keycode) == Some(keycode) {
+                    *key_repeat = None;
+                }
+            },
+            alacritty_kms::input::SeatEvent::Unknown { .. } => {},
+        }
     }
 
     /// The id of the single KMS window.
@@ -391,6 +495,7 @@ impl<T: 'static> EventLoop<T> {
 /// This is a pure translation step (no I/O) so it can be tested headlessly
 /// with a mock list of [`SeatEvent`]s. Events that don't map to a window
 /// event (e.g. `Unknown`) are dropped.
+#[cfg(test)]
 pub(crate) fn translate_seat_events(
     keyboard: &mut KmsKeyboard,
     window_id: crate::platform_impl::linux::WindowId,
@@ -421,7 +526,7 @@ mod tests {
         let mut keyboard = KmsKeyboard::new();
         let events = vec![
             SeatEvent::Character { keycode: 30, text: "a".into() },
-            SeatEvent::Named(KmsNamedKey::Enter),
+            SeatEvent::Named { keycode: 28, named: KmsNamedKey::Enter },
             SeatEvent::Unknown { keycode: 192 },
             SeatEvent::Release { keycode: 30, named: None, text: "a".into() },
         ];
@@ -483,7 +588,7 @@ mod tests {
     #[test]
     fn translate_named_enter() {
         let mut keyboard = KmsKeyboard::new();
-        let events = vec![SeatEvent::Named(KmsNamedKey::Enter)];
+        let events = vec![SeatEvent::Named { keycode: 28, named: KmsNamedKey::Enter }];
         let window_events = translate_seat_events(
             &mut keyboard,
             crate::platform_impl::linux::WindowId(1),

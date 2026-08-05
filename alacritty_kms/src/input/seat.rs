@@ -19,7 +19,10 @@ pub enum SeatEvent {
     /// `XkbState` for accurate `logical_key` + modifiers reconstruction.
     Character { keycode: u32, text: String },
     /// A non-character key was pressed (arrows, Enter, Backspace, ...).
-    Named(crate::xkb::NamedKey),
+    ///
+    /// Carries the evdev `keycode` so downstream consumers (autorepeat, key
+    /// tracking) can identify the physical key.
+    Named { keycode: u32, named: crate::xkb::NamedKey },
     /// An unmapped key was pressed (F25+, media keys, ...).
     Unknown { keycode: u32 },
     /// A key was released (keycode + whether it's a named key).
@@ -36,8 +39,8 @@ impl SeatEvent {
         match self {
             SeatEvent::Character { keycode, .. }
             | SeatEvent::Unknown { keycode }
-            | SeatEvent::Release { keycode, .. } => Some(*keycode),
-            SeatEvent::Named(_) => None,
+            | SeatEvent::Release { keycode, .. }
+            | SeatEvent::Named { keycode, .. } => Some(*keycode),
         }
     }
 
@@ -45,7 +48,7 @@ impl SeatEvent {
     pub fn direction(&self) -> Option<crate::xkb::KeyDirection> {
         use crate::xkb::KeyDirection;
         match self {
-            SeatEvent::Character { .. } | SeatEvent::Named(_) => Some(KeyDirection::Pressed),
+            SeatEvent::Character { .. } | SeatEvent::Named { .. } => Some(KeyDirection::Pressed),
             SeatEvent::Release { .. } => Some(KeyDirection::Released),
             SeatEvent::Unknown { .. } => None,
         }
@@ -110,7 +113,7 @@ impl<E: EventSource> Seat<E> {
                 // named key. Backspace produces a control char via key_utf8,
                 // so it must be handled here, not as a character.
                 if let Some(named) = keysym_to_named(keysym) {
-                    return SeatEvent::Named(named);
+                    return SeatEvent::Named { keycode: event.keycode, named };
                 }
 
                 // Printable characters that didn't map to a named key.

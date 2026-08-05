@@ -151,6 +151,29 @@ fn map_named_key(key: KmsNamedKey) -> Option<NamedKey> {
     })
 }
 
+/// Whether a key event is a modifier key (which never autorepeats).
+pub(crate) fn event_is_modifier(event: &crate::event::KeyEvent) -> bool {
+    matches!(
+        event.logical_key,
+        Key::Named(
+            NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::CapsLock
+                | NamedKey::Control
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Hyper
+                | NamedKey::Meta
+                | NamedKey::NumLock
+                | NamedKey::ScrollLock
+                | NamedKey::Shift
+                | NamedKey::Super
+                | NamedKey::Symbol
+                | NamedKey::SymbolLock
+        )
+    )
+}
+
 /// A minimal xkb-based keyboard translator.
 ///
 /// Owns an `XkbState` and translates Linux keycodes to winit key events.
@@ -178,11 +201,11 @@ impl KmsKeyboard {
             self.state.update_key(keycode, direction);
         }
 
-        // Modifier keys are reported by the seat as `Named`/`Release` without
-        // a keycode, so derive their state directly from the event.
+        // Modifier keys are reported by the seat as `Named`/`Release`; derive
+        // their state directly from the event.
         use KmsNamedKey::*;
         let named = match event {
-            SeatEvent::Named(named) => Some(*named),
+            SeatEvent::Named { named, .. } => Some(*named),
             SeatEvent::Release { named, .. } => *named,
             _ => None,
         };
@@ -191,25 +214,25 @@ impl KmsKeyboard {
                 Control => {
                     self.mods.set(
                         crate::keyboard::ModifiersState::CONTROL,
-                        matches!(event, SeatEvent::Named(_)),
+                        matches!(event, SeatEvent::Named { .. }),
                     );
                 },
                 Shift => {
                     self.mods.set(
                         crate::keyboard::ModifiersState::SHIFT,
-                        matches!(event, SeatEvent::Named(_)),
+                        matches!(event, SeatEvent::Named { .. }),
                     );
                 },
                 Alt => {
                     self.mods.set(
                         crate::keyboard::ModifiersState::ALT,
-                        matches!(event, SeatEvent::Named(_)),
+                        matches!(event, SeatEvent::Named { .. }),
                     );
                 },
                 Super | Meta => {
                     self.mods.set(
                         crate::keyboard::ModifiersState::SUPER,
-                        matches!(event, SeatEvent::Named(_)),
+                        matches!(event, SeatEvent::Named { .. }),
                     );
                 },
                 _ => {},
@@ -239,15 +262,15 @@ impl KmsKeyboard {
                     state: ElementState::Pressed,
                 })
             },
-            SeatEvent::Named(named) => {
+            SeatEvent::Named { keycode, named } => {
+                // Reconstruct the physical key from the keycode.
+                let physical_key = self.physical_key(*keycode);
                 let logical_key = match map_named_key(*named) {
                     Some(key) => Key::Named(key),
                     None => Key::Unidentified(crate::keyboard::NativeKey::Unidentified),
                 };
                 Some(KmsKeyEvent {
-                    physical_key: PhysicalKey::Unidentified(
-                        crate::keyboard::NativeKeyCode::Unidentified,
-                    ),
+                    physical_key,
                     logical_key,
                     text: None,
                     state: ElementState::Pressed,
@@ -367,7 +390,7 @@ pub(crate) fn seat_event_to_window_event(
     event: &SeatEvent,
 ) -> Option<WindowEvent> {
     match event {
-        SeatEvent::Character { .. } | SeatEvent::Named(_) | SeatEvent::Release { .. } => {
+        SeatEvent::Character { .. } | SeatEvent::Named { .. } | SeatEvent::Release { .. } => {
             let key_event = keyboard.translate(event)?;
             let KmsKeyEvent { physical_key, logical_key, text, state } = key_event;
             // `text_with_all_modifiers` carries the character including Ctrl
@@ -443,7 +466,7 @@ mod tests {
     #[test]
     fn keyboard_translates_named() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Named(KmsNamedKey::Enter);
+        let event = SeatEvent::Named { keycode: 28, named: KmsNamedKey::Enter };
         let translated = kb.translate(&event).unwrap();
         assert_eq!(translated.logical_key, Key::Named(NamedKey::Enter));
     }
@@ -467,7 +490,7 @@ mod tests {
     #[test]
     fn window_event_from_named() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Named(KmsNamedKey::Enter);
+        let event = SeatEvent::Named { keycode: 28, named: KmsNamedKey::Enter };
         let wev =
             seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
                 .unwrap();
@@ -568,7 +591,7 @@ mod tests {
         assert!(kb.modifiers().is_empty());
 
         // Ctrl press -> CONTROL modifier active.
-        kb.translate(&SeatEvent::Named(KmsNamedKey::Control)).unwrap();
+        kb.translate(&SeatEvent::Named { keycode: 29, named: KmsNamedKey::Control }).unwrap();
         assert!(kb.modifiers().contains(crate::keyboard::ModifiersState::CONTROL));
 
         // Ctrl release -> CONTROL modifier cleared.
@@ -584,7 +607,7 @@ mod tests {
     #[test]
     fn modifier_tracking_on_shift_press_release() {
         let mut kb = KmsKeyboard::new();
-        kb.translate(&SeatEvent::Named(KmsNamedKey::Shift)).unwrap();
+        kb.translate(&SeatEvent::Named { keycode: 42, named: KmsNamedKey::Shift }).unwrap();
         assert!(kb.modifiers().contains(crate::keyboard::ModifiersState::SHIFT));
 
         kb.translate(&SeatEvent::Release {
@@ -612,5 +635,39 @@ mod tests {
             },
             other => panic!("expected KeyboardInput, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn modifier_keys_are_not_repeatable() {
+        // Ctrl/Shift/Alt must not autorepeat; arrow/letter keys must.
+        let is_modifier = |key: Key| {
+            event_is_modifier(&crate::event::KeyEvent {
+                physical_key: PhysicalKey::Code(KeyCode::KeyA),
+                logical_key: key.clone(),
+                text: None,
+                location: KeyLocation::Standard,
+                state: crate::event::ElementState::Pressed,
+                repeat: false,
+                platform_specific: crate::platform_impl::linux::KeyEventExtra {
+                    text_with_all_modifiers: None,
+                    key_without_modifiers: key,
+                },
+            })
+        };
+
+        assert!(is_modifier(Key::Named(NamedKey::Control)));
+        assert!(is_modifier(Key::Named(NamedKey::Shift)));
+        assert!(is_modifier(Key::Named(NamedKey::Alt)));
+        assert!(is_modifier(Key::Named(NamedKey::Super)));
+        assert!(!is_modifier(Key::Named(NamedKey::ArrowDown)));
+        assert!(!is_modifier(Key::Character("a".into())));
+        assert!(!is_modifier(Key::Named(NamedKey::Enter)));
+    }
+
+    #[test]
+    fn named_event_carries_keycode() {
+        // Named events must carry a keycode so autorepeat can track the key.
+        let event = SeatEvent::Named { keycode: 103, named: KmsNamedKey::ArrowUp };
+        assert_eq!(event.keycode(), Some(103));
     }
 }
