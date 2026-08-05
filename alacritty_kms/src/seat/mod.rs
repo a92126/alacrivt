@@ -91,16 +91,17 @@ impl SeatSession {
         Ok(SeatSession { seat, hooks_ptr, _hooks: hooks })
     }
 
-    /// Open a DRM device through the seat, returning an owned fd.
+    /// Open a device through the seat, returning its owned fd and device id.
     ///
     /// The fd has the permissions granted by the seat manager (rootless DRM
-    /// access). Close it with [`SeatSession::close_device`].
-    pub fn open_device(&self, path: &Path) -> Result<OwnedFd> {
+    /// and evdev access). The device id is needed to close the device via
+    /// [`SeatSession::close_device`].
+    pub fn open_device(&self, path: &Path) -> Result<(OwnedFd, i32)> {
         let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
             .map_err(|_| Error::InvalidState("device path contains NUL byte".into()))?;
         let mut fd: c_int = -1;
         // SAFETY: `c_path` is a valid NUL-terminated path; `fd` is written by
-        // libseat on success.
+        // libseat on success. The return value is the device id.
         let ret = unsafe { libseat_sys::libseat_open_device(self.seat, c_path.as_ptr(), &mut fd) };
         if ret < 0 || fd < 0 {
             let err = std::io::Error::last_os_error();
@@ -108,14 +109,15 @@ impl SeatSession {
             return Err(Error::SeatDeviceOpenFailed(err.raw_os_error().unwrap_or(-1)));
         }
         // SAFETY: `fd` is a valid, owned fd returned by libseat.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        Ok((unsafe { OwnedFd::from_raw_fd(fd) }, ret))
     }
 
     /// Close a device previously opened with [`SeatSession::open_device`].
-    pub fn close_device(&self, fd: OwnedFd) -> Result<()> {
-        let raw = fd.into_raw_fd();
-        // SAFETY: `raw` was returned by libseat for this seat.
-        let ret = unsafe { libseat_sys::libseat_close_device(self.seat, raw) };
+    ///
+    /// Takes the `device_id` returned by `open_device`.
+    pub fn close_device(&self, device_id: i32) -> Result<()> {
+        // SAFETY: `device_id` was returned by libseat for this seat.
+        let ret = unsafe { libseat_sys::libseat_close_device(self.seat, device_id) };
         if ret < 0 {
             return Err(Error::SeatCloseFailed(
                 std::io::Error::last_os_error().raw_os_error().unwrap_or(-1),

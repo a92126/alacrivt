@@ -14,6 +14,7 @@ use crate::error::{Error, Result};
 
 use super::{InputEvent, KeyState};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use input::event::Event;
@@ -67,7 +68,28 @@ pub trait SeatBackend {
 }
 
 /// The libinput `LibinputInterface` implementation using the crate's udev.
-struct UdevInterface;
+///
+/// When a libseat session is available, devices are opened through it so a
+/// non-root user can access input devices without being in the `input` group
+/// (rootless input). Otherwise devices are opened directly (requires the
+/// appropriate group membership).
+pub struct UdevInterface {
+    /// The libseat session, if available (rootless device access).
+    seat: Option<std::sync::Arc<crate::seat::SeatSession>>,
+    /// Map of open fd → libseat device id, so devices opened through the seat
+    /// can be closed via `libseat_close_device`.
+    open_devices: std::sync::Mutex<std::collections::HashMap<std::os::fd::RawFd, i32>>,
+}
+
+impl UdevInterface {
+    /// Build the interface with optional libseat-backed device access.
+    pub fn new(seat: Option<std::sync::Arc<crate::seat::SeatSession>>) -> Self {
+        UdevInterface {
+            seat,
+            open_devices: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+}
 
 impl LibinputInterface for UdevInterface {
     fn open_restricted(
@@ -76,7 +98,28 @@ impl LibinputInterface for UdevInterface {
         flags: i32,
     ) -> std::result::Result<std::os::fd::OwnedFd, i32> {
         use std::os::fd::FromRawFd;
-        use std::os::unix::ffi::OsStrExt;
+
+        // Prefer libseat: it grants access to seat devices for non-root users.
+        if let Some(seat) = &self.seat {
+            match seat.open_device(path) {
+                Ok((fd, device_id)) => {
+                    let raw = fd.as_raw_fd();
+                    log::debug!(
+                        "libinput opened {} via libseat (device {device_id})",
+                        path.display()
+                    );
+                    if let Ok(mut map) = self.open_devices.lock() {
+                        map.insert(raw, device_id);
+                    }
+                    return Ok(fd);
+                },
+                Err(e) => log::warn!(
+                    "libseat open_device({}) failed ({e}); falling back to direct open",
+                    path.display()
+                ),
+            }
+        }
+
         let ret = unsafe { libc::open(path.as_os_str().as_bytes().as_ptr() as *const _, flags) };
         if ret < 0 {
             let errno = std::io::Error::last_os_error();
@@ -94,6 +137,14 @@ impl LibinputInterface for UdevInterface {
     }
 
     fn close_restricted(&mut self, fd: std::os::fd::OwnedFd) {
+        // If the fd came from libseat, release it there too.
+        if let Some(seat) = &self.seat {
+            if let Ok(mut map) = self.open_devices.lock() {
+                if let Some(device_id) = map.remove(&fd.as_raw_fd()) {
+                    let _ = seat.close_device(device_id);
+                }
+            }
+        }
         drop(fd);
     }
 }
@@ -105,8 +156,8 @@ pub struct LibinputSeat {
 }
 
 impl LibinputSeat {
-    fn new() -> Self {
-        LibinputSeat { libinput: Libinput::new_with_udev(UdevInterface) }
+    fn new(seat: Option<std::sync::Arc<crate::seat::SeatSession>>) -> Self {
+        LibinputSeat { libinput: Libinput::new_with_udev(UdevInterface::new(seat)) }
     }
 }
 
@@ -160,8 +211,14 @@ pub struct LibinputContext<B: SeatBackend = LibinputSeat> {
 
 impl LibinputContext {
     /// Create a libinput context via udev and assign it to `seat`.
-    pub fn new(seat: &str) -> Result<Self> {
-        let mut backend = LibinputSeat::new();
+    ///
+    /// `libseat`, when provided, is used to open input devices with seat
+    /// manager authorization (rootless input; no `input` group needed).
+    pub fn new(
+        seat: &str,
+        libseat: Option<std::sync::Arc<crate::seat::SeatSession>>,
+    ) -> Result<Self> {
+        let mut backend = LibinputSeat::new(libseat);
 
         backend.assign_seat(seat).map_err(|_| {
             log::error!("Failed to assign libinput to seat {seat}");
