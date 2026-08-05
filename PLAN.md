@@ -363,8 +363,9 @@ graph TB
 > - **Display::new 适配**：`swap_buffers` → KMS present（`KmsWindowExt::present` → `lock_front_buffer → add_framebuffer → set_crtc/page_flip`，PresentContext 封装 DRM 细节）；`create_gl_display` 走 `DisplayApiPreference::Egl`（GBM handle）
 > - **KMS 事件协议修复**（实机发现）：run_on_demand 补 `NewEvents(Init)`（alacritty 在 Init 时创建窗口）；`request_redraw` 用 `AtomicBool` flag 触发 `RedrawRequested`（替代 no-op）
 > - **实机验证（kvm + virtio-gpu/virgl）**：alacritty DRM 完整运行——`Running on DRM/KMS`、EGL 1.5、virgl GL、1280x800、PTY 27x98、首帧 set_crtc + 持续 page flip；QEMU 画面显示终端界面，背景/前景/字体色完美
-> - **键盘端到端**：ASCII 可打印字符/数字/大小写/标点/回车全部可输入；修复空格/Tab（seat 层 `keysym_is_character`，Space→`" "`、Tab→`"\t"`）
-> - **测试**：winit kms 28 + alacritty_kms 35；三后端 clippy 全零 error；fmt 零 diff
+> - **键盘端到端**：ASCII 可打印字符/数字/大小写/标点/回车/空格/Tab 全部可输入；修复空格/Tab（seat 层 `keysym_is_character`，Space→`" "`、Tab→`"\t"`）；实现按键 autorepeat（`SeatEvent::Named` 携带 keycode + KMS 定时器合成 repeat，按住方向键连续移动）
+> - **vim/nano 实测**：nano 完美；vim 初次启动空白是 lazyvim 安装插件（git clone）耗时，非渲染 bug，初始化完成后正常
+> - **测试**：winit kms 30 + alacritty_kms 35；三后端 clippy 全零 error；fmt 零 diff
 > - **issue_0803_m4 全部处理**（#1 clippy 清零 / #2 page flip 接入 / #3-#8 全部修复）
 
 ### 里程碑 M6: 系统集成与端到端验证
