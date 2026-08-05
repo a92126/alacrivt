@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::error::EventLoopError;
@@ -18,7 +18,7 @@ use crate::platform::pump_events::PumpStatus;
 use alacritty_kms::egl::EglDisplay;
 use alacritty_kms::gbm::{GbmDevice, GbmSurface};
 use alacritty_kms::input::{EventSource, LibinputContext, Seat};
-use alacritty_kms::kms::DrmDevice;
+use alacritty_kms::kms::{DrmDevice, PresentContext};
 
 use super::input::KmsKeyboard;
 use super::monitor::MonitorHandle;
@@ -52,8 +52,8 @@ pub(crate) struct EventLoop<T: 'static> {
     rx: std::sync::mpsc::Receiver<T>,
     /// Sender for user events (used by proxy).
     tx: std::sync::mpsc::Sender<T>,
-    /// The DRM device.
-    drm: DrmDevice,
+    /// The DRM device (shared with the presentation path).
+    drm: Arc<Mutex<DrmDevice>>,
     /// The GBM device.
     _gbm: GbmDevice,
     /// The GBM surface backing the window.
@@ -73,12 +73,14 @@ impl<T: 'static> EventLoop<T> {
     pub(crate) fn new() -> Result<EventLoop<T>, EventLoopError> {
         use super::event_loop_error;
 
-        // 1. Open the DRM device.
-        let drm = DrmDevice::open(&DrmDeviceConfig::default())
+        // 1. Open the DRM device (shared with the presentation path).
+        let drm_raw = DrmDevice::open(&DrmDeviceConfig::default())
             .map_err(|e| event_loop_error(e.to_string()))?;
+        let drm = Arc::new(Mutex::new(drm_raw));
 
         // 2. Create the GBM device from the DRM fd.
-        let raw_fd = drm.raw_fd().ok_or_else(|| event_loop_error("no DRM fd"))?;
+        let drm_guard = drm.lock().map_err(|_| event_loop_error("DRM device lock poisoned"))?;
+        let raw_fd = drm_guard.raw_fd().ok_or_else(|| event_loop_error("no DRM fd"))?;
         // SAFETY: we dup the fd so both DRM and GBM own independent fds.
         let dup_fd = unsafe { libc::dup(raw_fd) };
         if dup_fd < 0 {
@@ -89,7 +91,8 @@ impl<T: 'static> EventLoop<T> {
         let gbm = GbmDevice::from_fd(gbm_fd).map_err(|e| event_loop_error(e.to_string()))?;
 
         // 3. Find the connected connector and its mode.
-        let connectors = drm.enumerate_connectors().map_err(|e| event_loop_error(e.to_string()))?;
+        let connectors =
+            drm_guard.enumerate_connectors().map_err(|e| event_loop_error(e.to_string()))?;
         let connector = connectors
             .iter()
             .find(|c| c.connected)
@@ -98,6 +101,13 @@ impl<T: 'static> EventLoop<T> {
             connector.preferred_mode().ok_or_else(|| event_loop_error("no preferred mode"))?;
         let (width, height) = (mode.width as u32, mode.height as u32);
         let monitor = MonitorHandle::new(connector.clone());
+
+        // 3b. Pick the CRTC for presentation.
+        let crtcs = drm_guard.enumerate_crtcs().map_err(|e| event_loop_error(e.to_string()))?;
+        let crtc = *crtcs.first().ok_or_else(|| event_loop_error("no CRTC available"))?;
+        let connector = connector.clone();
+        let mode = mode.clone();
+        drop(drm_guard);
 
         // 4. Create the GBM surface (Xrgb8888 default).
         let surface = Arc::new(
@@ -108,11 +118,21 @@ impl<T: 'static> EventLoop<T> {
         let egl = unsafe { EglDisplay::from_gbm_device(gbm.raw_device_ptr()) }
             .map_err(|e| event_loop_error(e.to_string()))?;
 
+        // 5b. Create the presentation context (first-frame set_crtc + flips).
+        let present = Arc::new(
+            PresentContext::new(drm.clone(), crtc, connector, mode)
+                .map_err(|e| event_loop_error(e.to_string()))?,
+        );
+
         // 6. Build the display handle and shared state.
         let display = unsafe { KmsDisplayHandle::new(gbm.raw_device_ptr()) }
             .ok_or_else(|| event_loop_error("null GBM device pointer"))?;
-        let window =
-            Arc::new(Window::from_surface(surface.clone(), display.clone(), monitor.clone()));
+        let window = Arc::new(Window::from_surface(
+            surface.clone(),
+            display.clone(),
+            monitor.clone(),
+            present.clone(),
+        ));
 
         let shared = SharedState { display: display.clone(), window: window.clone() };
 
@@ -257,7 +277,10 @@ impl<T: 'static> EventLoop<T> {
     /// Polls the DRM fd with a zero timeout (non-blocking). Consumes any
     /// pending DRM events so repeated calls don't re-fire `RedrawRequested`.
     fn drm_events_pending(&mut self) -> bool {
-        let Some(fd) = self.drm.raw_fd() else { return false };
+        use alacritty_kms::traits::DrmDeviceOps as _;
+
+        let Ok(mut drm) = self.drm.lock() else { return false };
+        let Some(fd) = drm.raw_fd() else { return false };
 
         let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let ret = unsafe { libc::poll(&mut pollfd, 1, 0) };
@@ -266,7 +289,7 @@ impl<T: 'static> EventLoop<T> {
         }
 
         // Drain pending DRM events so the fd doesn't stay readable.
-        let events = alacritty_kms::kms::page_flip::receive_events(&self.drm);
+        let events = alacritty_kms::kms::page_flip::receive_events(&mut *drm);
         let has_flip =
             events.iter().any(|e| matches!(e, alacritty_kms::kms::DrmEvent::PageFlip { .. }));
         tracing::trace!("DRM events drained: {events:?}");

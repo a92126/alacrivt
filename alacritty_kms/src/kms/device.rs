@@ -69,6 +69,14 @@ pub struct DrmDevice {
     is_master: bool,
 }
 
+// SAFETY: The underlying `Card` is an `OwnedFd`. DRM ioctls are safe to
+// perform from multiple threads (the kernel serializes them on the fd), and
+// the fd can be shared. `PresentContext` shares a `DrmDevice` behind a mutex
+// between the event loop and the presentation path, which requires
+// `Send + Sync`.
+unsafe impl Send for DrmDevice {}
+unsafe impl Sync for DrmDevice {}
+
 impl DrmDevice {
     /// Open a DRM device with the given configuration.
     pub fn open(config: &DrmDeviceConfig) -> Result<Self> {
@@ -154,6 +162,66 @@ impl DrmDevice {
     pub(crate) fn inner(&self) -> Result<&Card> {
         self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))
     }
+
+    /// Save the current CRTC scanout state so it can be restored later.
+    ///
+    /// Used by the presentation path to hand the display back to whatever
+    /// was scanning out before we took over (e.g. a splash screen or the
+    /// text console).
+    pub fn save_crtc(&self, crtc_handle: u32) -> Result<SavedCrtcState> {
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
+        let handle = drm::control::crtc::Handle::from(
+            drm::control::RawResourceHandle::new(crtc_handle)
+                .ok_or_else(|| Error::InvalidState("invalid CRTC handle".into()))?,
+        );
+        let info = card.get_crtc(handle).map_err(Error::from)?;
+        Ok(SavedCrtcState {
+            crtc: crtc_handle,
+            framebuffer: info.framebuffer(),
+            position: info.position(),
+            mode: info.mode(),
+        })
+    }
+
+    /// Restore a previously saved CRTC scanout state.
+    pub fn restore_crtc(&self, state: SavedCrtcState) -> Result<()> {
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
+
+        let crtc_handle = drm::control::crtc::Handle::from(
+            drm::control::RawResourceHandle::new(state.crtc)
+                .ok_or_else(|| Error::InvalidState("invalid CRTC handle".into()))?,
+        );
+
+        // Restore with an empty connector list and the original mode/framebuffer.
+        card.set_crtc(crtc_handle, state.framebuffer, state.position, &[], state.mode)
+            .map_err(Error::from)?;
+
+        Ok(())
+    }
+
+    /// Destroy a DRM framebuffer created by this device.
+    pub fn destroy_framebuffer(&self, fb: crate::kms::framebuffer::DrmFramebuffer) -> Result<()> {
+        let card =
+            self.card.as_ref().ok_or_else(|| Error::InvalidState("DRM device not open".into()))?;
+        let mut fb = fb;
+        fb.destroy(card)
+    }
+}
+
+/// A snapshot of a CRTC's scanout state, restorable via
+/// [`DrmDevice::restore_crtc`].
+#[derive(Debug, Clone)]
+pub struct SavedCrtcState {
+    /// The CRTC handle.
+    pub crtc: u32,
+    /// The framebuffer being scanned out.
+    pub framebuffer: Option<drm::control::framebuffer::Handle>,
+    /// The position on screen.
+    pub position: (u32, u32),
+    /// The display mode.
+    pub mode: Option<drm::control::Mode>,
 }
 
 impl DrmDeviceOps for DrmDevice {

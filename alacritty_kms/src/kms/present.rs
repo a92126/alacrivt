@@ -1,0 +1,156 @@
+//! Frame presentation: get a rendered GBM buffer onto the display.
+//!
+//! This module ties together the DRM/KMS plumbing needed to show a rendered
+//! frame:
+//!
+//! 1. After `eglSwapBuffers`, the renderer's GL commands are in the GBM
+//!    front buffer. [`PresentContext::present`] locks it.
+//! 2. The locked buffer is wrapped in a DRM framebuffer
+//!    ([`DrmFramebuffer`]).
+//! 3. On the first frame, the CRTC is configured via `drmModeSetCrtc`
+//!    (binding the connector + mode + framebuffer). Subsequent frames use a
+//!    page flip.
+//! 4. The previously displayed framebuffer is destroyed once a newer frame
+//!    is flipped, keeping the display valid at all times.
+//!
+//! The DRM device is shared behind a `Mutex` so the event loop (reading flip
+//! completions) and the presentation path (issuing flips) can both use it.
+
+use std::sync::{Arc, Mutex};
+
+use crate::error::{Error, Result};
+use crate::gbm::GbmSurface;
+use crate::kms::device::DrmDevice;
+use crate::kms::framebuffer::DrmFramebuffer;
+use crate::kms::{ConnectorInfo, CrtcInfo, ModeInfo};
+
+use crate::traits::DrmDeviceOps as _;
+
+/// The color depth / bits-per-pixel used for `AddFB` of an XRGB8888 surface.
+const XRGB8888_DEPTH: u32 = 24;
+const XRGB8888_BPP: u32 = 32;
+
+/// Presents rendered GBM buffers to a DRM connector/CRTC.
+///
+/// Shares the underlying [`DrmDevice`] with the event loop so flip completion
+/// events and new flips can be interleaved. All mutable state is guarded by an
+/// internal mutex so a single `Arc<PresentContext>` can be shared between the
+/// event loop and the window.
+pub struct PresentContext {
+    /// The DRM device (shared with the event loop).
+    device: Arc<Mutex<DrmDevice>>,
+    /// The CRTC that scans out the frames.
+    crtc: CrtcInfo,
+    /// The connector driving the display.
+    connector: ConnectorInfo,
+    /// The display mode (resolution + refresh rate).
+    mode: ModeInfo,
+    /// Mutable presentation state.
+    state: Mutex<PresentState>,
+}
+
+/// Mutable state owned by [`PresentContext`].
+struct PresentState {
+    /// Whether the CRTC has been configured (first frame done).
+    initialized: bool,
+    /// The framebuffer currently being scanned out (destroyed on next flip).
+    current_fb: Option<DrmFramebuffer>,
+    /// Saved CRTC state, restored on drop.
+    saved_crtc: Option<crate::kms::device::SavedCrtcState>,
+}
+
+impl PresentContext {
+    /// Create a presenter for the given device/connector/CRTC/mode.
+    pub fn new(
+        device: Arc<Mutex<DrmDevice>>,
+        crtc: CrtcInfo,
+        connector: ConnectorInfo,
+        mode: ModeInfo,
+    ) -> Result<Self> {
+        Ok(PresentContext {
+            device,
+            crtc,
+            connector,
+            mode,
+            state: Mutex::new(PresentState {
+                initialized: false,
+                current_fb: None,
+                saved_crtc: None,
+            }),
+        })
+    }
+
+    /// Lock the rendered front buffer and present it.
+    ///
+    /// Must be called once after each `eglSwapBuffers`.
+    ///
+    /// # Safety
+    /// The caller must have swapped a frame into the front buffer exactly once
+    /// before calling this.
+    pub unsafe fn present(&self, surface: &GbmSurface) -> Result<()> {
+        let (width, height) = surface.dimensions();
+
+        // SAFETY: caller guarantees exactly one swap since the last present.
+        let buffer = unsafe { surface.lock_front_buffer_raw()? };
+
+        let mut device = self
+            .device
+            .lock()
+            .map_err(|_| Error::InvalidState("DRM device lock poisoned".into()))?;
+
+        let card = device.inner()?;
+        let fb =
+            DrmFramebuffer::create_from_gbm_buffer(card, &buffer, XRGB8888_DEPTH, XRGB8888_BPP)?;
+
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::InvalidState("present state lock poisoned".into()))?;
+
+        if !state.initialized {
+            // Save the original CRTC state once, so we can restore it on drop.
+            state.saved_crtc = Some(device.save_crtc(self.crtc.handle)?);
+
+            let fb_info = fb.info(width, height);
+            device.set_mode(self.crtc, self.connector.clone(), self.mode.clone(), fb_info)?;
+            state.initialized = true;
+        } else {
+            let fb_info = fb.info(width, height);
+            device.page_flip(self.crtc, fb_info, false)?;
+        }
+
+        // The old front buffer can now be released: its contents have been
+        // replaced on screen.
+        state.current_fb = Some(fb);
+
+        Ok(())
+    }
+}
+
+impl Drop for PresentContext {
+    fn drop(&mut self) {
+        // Restore the original CRTC state (the display the user had before
+        // we took it over), then destroy our own framebuffers.
+        if let Ok(mut device) = self.device.lock() {
+            if let Ok(mut state) = self.state.lock() {
+                if let Some(saved) = state.saved_crtc.take() {
+                    let _ = device.restore_crtc(saved);
+                }
+                if let Some(fb) = state.current_fb.take() {
+                    let _ = device.destroy_framebuffer(fb);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xrgb8888_depth_and_bpp() {
+        assert_eq!(XRGB8888_DEPTH, 24);
+        assert_eq!(XRGB8888_BPP, 32);
+    }
+}

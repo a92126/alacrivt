@@ -1,4 +1,4 @@
-//! KMS-specific extensions for [`WindowAttributes`].
+//! KMS-specific extensions for [`WindowAttributes`] and [`Window`].
 //!
 //! The KMS backend runs directly on a Linux DRM/KMS device with no X11 or
 //! Wayland compositor, so windowing concepts like app-id/WM_CLASS are no-ops
@@ -6,7 +6,7 @@
 //! extensions) so shared code can set a window identity uniformly; the KMS
 //! window ignores it.
 
-use crate::window::WindowAttributes;
+use crate::window::{Window, WindowAttributes};
 
 /// Additional methods on [`WindowAttributes`] that are specific to KMS.
 pub trait WindowAttributesExtKms {
@@ -26,3 +26,23 @@ impl WindowAttributesExtKms for WindowAttributes {
         self
     }
 }
+
+/// Additional methods on [`Window`] that are specific to KMS.
+pub trait WindowExtKms {
+    /// Present the rendered frame to the display.
+    ///
+    /// On the KMS backend this locks the GBM front buffer (which holds the
+    /// result of the last `eglSwapBuffers`) and submits a DRM page flip. It
+    /// must be called exactly once after each swap to keep the display
+    /// advancing. On non-KMS backends this is a no-op.
+    fn present(&self);
+}
+
+impl WindowExtKms for Window {
+    #[inline]
+    fn present(&self) {
+        #[cfg(all(free_unix, kms_platform))]
+        self.window.present();
+    }
+}
+

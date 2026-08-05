@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use winit::dpi::PhysicalSize;
 use winit::keyboard::ModifiersState;
 use winit::raw_window_handle::RawWindowHandle;
+#[cfg(feature = "drm")]
+use winit::platform::kms::WindowExtKms;
 use winit::window::CursorIcon;
 
 use crossfont::{Rasterize, Rasterizer, Size as FontSize};
@@ -619,6 +621,14 @@ impl Display {
         };
         if let Err(err) = res {
             debug!("error calling swap_buffers: {err}");
+        } else {
+            // On DRM/KMS, the swap only updates the EGL surface; we still need
+            // to lock the GBM front buffer and submit a page flip to actually
+            // scan it out. On other backends this is a no-op.
+            #[cfg(feature = "drm")]
+            if matches!(self.raw_window_handle, RawWindowHandle::Gbm(_)) {
+                self.window.present();
+            }
         }
     }
 

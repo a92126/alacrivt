@@ -9,7 +9,7 @@ use winit::window::ActivationToken;
 use winit::platform::wayland::WindowAttributesExtWayland;
 
 #[cfg(all(feature = "drm", not(any(target_os = "macos", windows))))]
-use winit::platform::kms::WindowAttributesExtKms;
+use winit::platform::kms::{WindowAttributesExtKms, WindowExtKms};
 
 #[rustfmt::skip]
 #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
@@ -406,6 +406,16 @@ impl Window {
     /// Should be called right before presenting to the window with e.g. `eglSwapBuffers`.
     pub fn pre_present_notify(&self) {
         self.window.pre_present_notify();
+    }
+
+    /// Present the rendered frame to the display.
+    ///
+    /// On DRM/KMS this locks the GBM front buffer and submits a page flip.
+    /// Must be called exactly once after each `eglSwapBuffers`. A no-op on
+    /// other backends.
+    pub fn present(&self) {
+        #[cfg(feature = "drm")]
+        self.window.present();
     }
 
     pub fn set_theme(&self, theme: Option<Theme>) {

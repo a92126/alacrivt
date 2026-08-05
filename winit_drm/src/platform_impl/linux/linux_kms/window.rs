@@ -24,6 +24,7 @@ use crate::window::{
 };
 
 use alacritty_kms::gbm::GbmSurface;
+use alacritty_kms::kms::PresentContext;
 
 /// A fullscreen KMS window backed by a GBM surface.
 #[derive(Clone)]
@@ -36,6 +37,8 @@ pub(crate) struct Window {
     size: PhysicalSize<u32>,
     /// The monitor this window covers.
     monitor: MonitorHandle,
+    /// Presents rendered frames to the DRM display.
+    present: Arc<PresentContext>,
 }
 
 // SAFETY: `GbmSurface` is `Send + Sync` (verified in alacritty_kms); the
@@ -63,9 +66,10 @@ impl Window {
         surface: Arc<GbmSurface>,
         display: KmsDisplayHandle,
         monitor: MonitorHandle,
+        present: Arc<PresentContext>,
     ) -> Self {
         let (w, h) = surface.dimensions();
-        Window { surface, display, size: PhysicalSize::new(w, h), monitor }
+        Window { surface, display, size: PhysicalSize::new(w, h), monitor, present }
     }
 
     pub(crate) fn id(&self) -> crate::platform_impl::linux::WindowId {
@@ -208,6 +212,18 @@ impl Window {
     pub(crate) fn request_redraw(&self) {}
 
     pub(crate) fn pre_present_notify(&self) {}
+
+    /// Present the rendered frame to the display (lock front buffer + flip).
+    ///
+    /// Must be called exactly once after each `eglSwapBuffers` on the KMS
+    /// backend. No-op safety: errors are logged, never panicked.
+    pub(crate) fn present_frame(&self) {
+        // SAFETY: the caller (alacritty's swap_buffers path) guarantees one
+        // swap per present.
+        if let Err(err) = unsafe { self.present.present(&self.surface) } {
+            tracing::error!("KMS present failed: {err}");
+        }
+    }
 
     pub(crate) fn current_monitor(&self) -> Option<MonitorHandle> {
         Some(self.monitor.clone())

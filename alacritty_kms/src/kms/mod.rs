@@ -14,11 +14,13 @@ pub mod device;
 pub mod framebuffer;
 pub mod mode;
 pub mod page_flip;
+pub mod present;
 
 pub use device::{DrmDevice, DrmDeviceConfig};
 pub use framebuffer::{DrmFramebuffer, FramebufferInfo};
 pub use mode::ModeInfo;
 pub use page_flip::DrmEvent;
+pub use present::PresentContext;
 
 use drm::control::connector::State as DrmConnectorState;
 

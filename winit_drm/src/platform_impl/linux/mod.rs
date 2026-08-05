@@ -582,6 +582,18 @@ impl Window {
         x11_or_wayland!(match self; Window(w) => w.pre_present_notify())
     }
 
+    /// Present the current frame to the KMS display.
+    ///
+    /// Only meaningful on the KMS backend (after `eglSwapBuffers`); a no-op
+    /// on X11/Wayland.
+    #[inline]
+    pub fn present(&self) {
+        #[cfg(kms_platform)]
+        if let Window::Kms(ref window) = self {
+            window.present_frame();
+        }
+    }
+
     #[inline]
     pub fn current_monitor(&self) -> Option<MonitorHandle> {
         Some(x11_or_wayland!(match self; Window(w) => w.current_monitor()?; as MonitorHandle))
