@@ -25,6 +25,11 @@ pub enum SeatEvent {
     Named { keycode: u32, named: crate::xkb::NamedKey },
     /// An unmapped key was pressed (F25+, media keys, ...).
     Unknown { keycode: u32 },
+    /// A Ctrl+Alt+F1..F12 combo (XF86Switch_VT_N keysym): request a VT switch.
+    ///
+    /// XKB maps Ctrl+Alt+Fn to `XF86Switch_VT_n`; the terminal should switch
+    /// to the corresponding virtual terminal.
+    SwitchVT { vt: u32 },
     /// A key was released (keycode + whether it's a named key).
     ///
     /// `text` carries the character the key would produce under the current
@@ -41,6 +46,7 @@ impl SeatEvent {
             | SeatEvent::Unknown { keycode }
             | SeatEvent::Release { keycode, .. }
             | SeatEvent::Named { keycode, .. } => Some(*keycode),
+            SeatEvent::SwitchVT { .. } => None,
         }
     }
 
@@ -48,7 +54,9 @@ impl SeatEvent {
     pub fn direction(&self) -> Option<crate::xkb::KeyDirection> {
         use crate::xkb::KeyDirection;
         match self {
-            SeatEvent::Character { .. } | SeatEvent::Named { .. } => Some(KeyDirection::Pressed),
+            SeatEvent::Character { .. } | SeatEvent::Named { .. } | SeatEvent::SwitchVT { .. } => {
+                Some(KeyDirection::Pressed)
+            },
             SeatEvent::Release { .. } => Some(KeyDirection::Released),
             SeatEvent::Unknown { .. } => None,
         }
@@ -105,6 +113,14 @@ impl<E: EventSource> Seat<E> {
                 // named key — the terminal needs the actual text.
                 let keysym = self.xkb.key_keysym(event.keycode);
                 let utf8 = self.xkb.key_utf8(event.keycode);
+
+                // Ctrl+Alt+F1..F12 -> XF86Switch_VT_1..12: request a VT switch.
+                // XKB maps the chord to these consumer keysyms, so they must
+                // be detected before character/named translation.
+                if let Some(vt) = keysym_to_switch_vt(keysym) {
+                    return SeatEvent::SwitchVT { vt };
+                }
+
                 if !utf8.is_empty() && keysym_is_character(keysym) {
                     return SeatEvent::Character { keycode: event.keycode, text: utf8 };
                 }
@@ -170,4 +186,19 @@ fn keysym_is_character(keysym: xkbcommon::xkb::Keysym) -> bool {
     let raw = keysym.raw();
     // Tab and Space produce real text.
     raw == 0xff09 || raw == 0x20
+}
+
+/// Map an `XF86Switch_VT_n` keysym (0x1008FE01..0x1008FE0C) to its VT number.
+///
+/// XKB produces these for the Ctrl+Alt+Fn chord. Returns `None` for other
+/// keysyms.
+fn keysym_to_switch_vt(keysym: xkbcommon::xkb::Keysym) -> Option<u32> {
+    // XF86Switch_VT_1 = 0x1008FE01 .. XF86Switch_VT_12 = 0x1008FE0C.
+    const XF86_SWITCH_VT_1: u32 = 0x1008FE01;
+    let raw = keysym.raw();
+    if raw >= XF86_SWITCH_VT_1 && raw < XF86_SWITCH_VT_1 + 12 {
+        Some(raw - XF86_SWITCH_VT_1 + 1)
+    } else {
+        None
+    }
 }

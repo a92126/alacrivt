@@ -277,6 +277,7 @@ impl KmsKeyboard {
                 })
             },
             SeatEvent::Unknown { .. } => None,
+            SeatEvent::SwitchVT { .. } => None,
             SeatEvent::Release { keycode, named, text } => {
                 // Reconstruct the released key from the keycode so the
                 // physical key matches the pressed counterpart, and rebuild
@@ -418,7 +419,7 @@ pub(crate) fn seat_event_to_window_event(
                 is_synthetic: false,
             })
         },
-        SeatEvent::Unknown { .. } => None,
+        SeatEvent::Unknown { .. } | SeatEvent::SwitchVT { .. } => None,
     }
 }
 

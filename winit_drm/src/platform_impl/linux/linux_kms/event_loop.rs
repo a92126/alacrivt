@@ -588,6 +588,19 @@ impl<T: 'static> EventLoop<T> {
             let mut key_repeat = self.key_repeat.take();
             let mut window_events = Vec::new();
             for seat_event in &seat_events {
+                // Ctrl+Alt+Fn -> XF86Switch_VT_n: perform the VT switch here
+                // (it is not a window/terminal key event).
+                if let alacritty_kms::input::SeatEvent::SwitchVT { vt } = seat_event {
+                    eprintln!("[kms] Ctrl+Alt+F{vt}: switching VT");
+                    if let Some(session) = &self._seat_session {
+                        let _ = session.switch_session(*vt as i32);
+                    } else if let Err(e) = kernel_vt_switch(*vt as i32) {
+                        tracing::warn!("kernel VT_ACTIVATE({vt}) failed: {e}");
+                    }
+                    had_events = true;
+                    continue;
+                }
+
                 if let Some(window_event) = super::input::seat_event_to_window_event(
                     &mut self.keyboard,
                     window_id,
@@ -739,6 +752,7 @@ impl<T: 'static> EventLoop<T> {
                 }
             },
             alacritty_kms::input::SeatEvent::Unknown { .. } => {},
+            alacritty_kms::input::SeatEvent::SwitchVT { .. } => {},
         }
     }
 

@@ -367,3 +367,31 @@ fn poll_fd_from_backend() {
     let ctx = LibinputContext::with_backend("seat0", backend).unwrap();
     assert_eq!(ctx.poll_fd(), Some(42));
 }
+
+#[test]
+fn ctrl_alt_f1_produces_switch_vt() {
+    // Ctrl+Alt+F1: hold Ctrl (29) + Alt (56), press F1 (59). XKB maps the
+    // chord to XF86Switch_VT_1.
+    let mut seat = seat_with(vec![press(29), press(56), press(59)]);
+    let events = seat.poll().unwrap();
+    assert_eq!(events, vec![
+        SeatEvent::Named { keycode: 29, named: NamedKey::Control },
+        SeatEvent::Named { keycode: 56, named: NamedKey::Alt },
+        SeatEvent::SwitchVT { vt: 1 },
+    ]);
+}
+
+#[test]
+fn ctrl_alt_f2_produces_switch_vt() {
+    let mut seat = seat_with(vec![press(29), press(56), press(60)]); // F2 = 60
+    let events = seat.poll().unwrap();
+    assert_eq!(events.last(), Some(&SeatEvent::SwitchVT { vt: 2 }));
+}
+
+#[test]
+fn plain_f1_is_not_switch_vt() {
+    // F1 alone is a normal named key, not a VT switch.
+    let mut seat = seat_with(vec![press(59)]);
+    let events = seat.poll().unwrap();
+    assert_eq!(events, vec![SeatEvent::Named { keycode: 59, named: NamedKey::F1 }]);
+}
