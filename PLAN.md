@@ -383,7 +383,8 @@ graph TB
 > - **issue_0803_m5 全部处理**：#1 input_test keypad 断言、#2 PresentContext 两个 P0（GBM buffer 提前释放 + framebuffer 泄漏，`current_fb` 持有 `(DrmFramebuffer, BufferObject)`）、#3 restore_crtc 保存 connectors、#4 Window::present cfg、#5 x11/wayland+drm 互斥、#6 非 root 输入（libseat 后验证）
 > - **新需求 #7**：`[keyboard]` 配置节新增 `repeat_delay`（默认 500ms）/`repeat_interval`（默认 33ms），`EventLoopBuilderExtKms::with_autorepeat` 传参，非 drm 忽略
 > - **libseat rootless**：`alacritty_kms::seat::SeatSession`（open_seat/open_device/dispatch），DrmDevice `open_with_fd` + `is_master` 改 AtomicBool，winit KMS 优先 libseat 打开 fallback root 直开
-> - **VT 切换**：libseat enable/disable 回调驱动，disable → `PresentContext::suspend`（恢复 CRTC + 释放 master），enable → `resume`（重获 master + 首帧重做 set_crtc）
+> - **VT 切换**：libseat enable/disable 回调驱动，disable → `PresentContext::suspend`（恢复 CRTC + 释放 master），enable → `resume`（重获 master + 首帧重做 set_crtc）；Ctrl+Alt+F1..F12 通过 XF86Switch_VT keysym 识别（参考 cage/wlroots seat.c），走 `libseat_switch_session` 或内核 `VT_ACTIVATE`；libseat 不可用时 SIGUSR1/2 信号兜底
+> - **libseat rootless input**：`UdevInterface` 持 libseat，`open_restricted` 优先 `libseat_open_device`（evdev 授权 fd，摆脱 input 组依赖）；修复 libseat dispatch 崩溃（listener 泄漏生命周期）
 > - **damage 同步**：移除 flip 完成的自动 RedrawRequested，渲染完全由 alacritty damage 驱动（实机：静止零渲染，内容变化才 flip）
 > - **测试**：winit kms 31 + alacritty_kms 37；三后端 clippy 全零；编译矩阵全通过
 > - **实机**：kvm 上 alacritty DRM 运行正常，damage 同步渲染（静止零刷新/输入刷新），键盘输入正常
