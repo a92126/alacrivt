@@ -357,6 +357,16 @@ graph TB
 3. **Display::new 逻辑测试**：mock glutin context/surface，验证 KMS 路径下 Display 初始化的控制流
 4. **config 兼容性测试**：验证 DRM feature 下，`alacritty.toml` 中 window.position/size 等配置项被正确忽略或适配
 
+> **M5 完成状态（2026-08-06，实机验证通过）**：
+> - **编译矩阵**：`--no-default-features --features drm` / `x11` / `wayland` / 默认 全通过；workspace 全通过
+> - **条件编译**：alacritty `drm` feature + `WindowExtKms`/`WindowAttributesExtKms`（winit `platform/kms.rs`），x11/wayland 零回归
+> - **Display::new 适配**：`swap_buffers` → KMS present（`KmsWindowExt::present` → `lock_front_buffer → add_framebuffer → set_crtc/page_flip`，PresentContext 封装 DRM 细节）；`create_gl_display` 走 `DisplayApiPreference::Egl`（GBM handle）
+> - **KMS 事件协议修复**（实机发现）：run_on_demand 补 `NewEvents(Init)`（alacritty 在 Init 时创建窗口）；`request_redraw` 用 `AtomicBool` flag 触发 `RedrawRequested`（替代 no-op）
+> - **实机验证（kvm + virtio-gpu/virgl）**：alacritty DRM 完整运行——`Running on DRM/KMS`、EGL 1.5、virgl GL、1280x800、PTY 27x98、首帧 set_crtc + 持续 page flip；QEMU 画面显示终端界面，背景/前景/字体色完美
+> - **键盘端到端**：ASCII 可打印字符/数字/大小写/标点/回车全部可输入；修复空格/Tab（seat 层 `keysym_is_character`，Space→`" "`、Tab→`"\t"`）
+> - **测试**：winit kms 28 + alacritty_kms 35；三后端 clippy 全零 error；fmt 零 diff
+> - **issue_0803_m4 全部处理**（#1 clippy 清零 / #2 page flip 接入 / #3-#8 全部修复）
+
 ### 里程碑 M6: 系统集成与端到端验证
 
 **目标**：在真实 VT 环境完成全链路集成，引入 libseat 实现 rootless，交付可用制品。
@@ -513,9 +523,10 @@ impl HasDisplayHandle for KmsEventLoop {
 - [x] M4: KVM 实机测试准备 - kms_m4_test 示例 + scripts/kvm_m4_test.sh（提交 10eb88c8，二进制 release 构建成功；实机执行待运行脚本）
 - [x] M4: 顺带修复 - issue_0803_m2 记录的 P0（DrmDevice O_NONBLOCK 非阻塞 receive_events）+ issue_0803_m2/m3 全部修复（提交 bdfa82a7）
 - [x] M4: KVM 实机测试执行 - 运行 scripts/kvm_m4_test.sh，验证冒烟/键盘/方向键/修饰键端到端 + RawHandle Gbm 断言（2026-08-06 全通过，含 Ctrl+C 组合键；顺带修复 Release 逻辑键重建 bug）
-- [ ] M5: 配置 Cargo.toml drm feature + workspace patch + 条件编译放行（Cargo.toml + alacritty/Cargo.toml + main.rs），约 100 行
-- [ ] M5: 适配 alacritty 平台代码 - window.rs get_platform_window drm 分支 + mod.rs Display::new KMS 适配 + platform.rs EGL 路径（alacritty/src/display/ + renderer/），约 250 行
-- [ ] M5: 编写编译矩阵测试 - 验证 drm/x11/wayland/default 四种 feature 组合编译通过 + 条件编译完备性检查，约 200 行
+- [x] M5: 配置 Cargo.toml drm feature + workspace patch + 条件编译放行（Cargo.toml + alacritty/Cargo.toml + main.rs）— 2026-08-06 完成（提交 a1b0604b）
+- [x] M5: 适配 alacritty 平台代码 - window.rs get_platform_window drm 分支 + mod.rs Display::new KMS 适配 + platform.rs EGL 路径 + KmsWindowExt::present page flip — 2026-08-06 完成（提交 ca4c6f11）
+- [x] M5: 编写编译矩阵测试 - 验证 drm/x11/wayland/default 四种 feature 组合编译通过 + KMS 事件协议修复 + 实机验证 — 2026-08-06 完成（提交 81224156/2bd6b003，kvm 实机渲染+键盘端到端通过）
+- [ ] M5: 编写自动化 headless 测试套件（Display::new mock + config 兼容性）— 部分完成，可延后至 M6
 - [ ] M6: 集成 libseat 实现 rootless + VT 信号处理（SIGUSR1/2 → DRM Master 释放/重获），约 280 行
 - [ ] M6: 对接 alacritty damage 重绘与 DRM page flip 同步 - 仅在 damage 非空时提交 flip，约 250 行
 - [ ] M6: 编写端到端集成测试 - vkms + llvmpipe 下启动 alacritty + PTY 注入字符 + GBM buffer 像素验证，约 300 行
