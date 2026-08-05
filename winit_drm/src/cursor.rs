@@ -109,6 +109,7 @@ impl CustomCursor {
 /// See [`CustomCursor`] for more details.
 #[derive(Debug)]
 pub struct CustomCursorSource {
+    #[allow(dead_code)]
     pub(crate) inner: PlatformCustomCursorSource,
 }
 

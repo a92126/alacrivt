@@ -27,8 +27,7 @@ use compose::{ComposeStatus, XkbComposeState, XkbComposeTable};
 use keymap::XkbKeymap;
 
 #[cfg(x11_platform)]
-pub use keymap::raw_keycode_to_physicalkey;
-pub use keymap::{physicalkey_to_scancode, scancode_to_physicalkey};
+pub use crate::platform_impl::common::scancode::raw_keycode_to_physicalkey;
 pub use state::XkbState;
 
 // TODO: Wire this up without using a static `AtomicBool`.
@@ -193,7 +192,8 @@ impl KeyContext<'_> {
     ) -> KeyEvent {
         let mut event =
             KeyEventResults::new(self, keycode, !repeat && state == ElementState::Pressed);
-        let physical_key = keymap::raw_keycode_to_physicalkey(keycode);
+        let physical_key =
+            crate::platform_impl::common::scancode::raw_keycode_to_physicalkey(keycode);
         let (logical_key, location) = event.key();
         let text = event.text();
         let (key_without_modifiers, _) = event.key_without_modifiers();

@@ -37,7 +37,7 @@ use crate::window::{
     ResizeDirection, Theme, UserAttentionType, WindowAttributes, WindowButtons, WindowLevel,
 };
 
-pub(crate) use self::common::xkb::{physicalkey_to_scancode, scancode_to_physicalkey};
+pub(crate) use self::common::scancode::{physicalkey_to_scancode, scancode_to_physicalkey};
 pub(crate) use crate::cursor::OnlyCursorImageSource as PlatformCustomCursorSource;
 pub(crate) use crate::icon::RgbaIcon as PlatformIcon;
 pub(crate) use crate::platform_impl::Fullscreen;
@@ -124,6 +124,7 @@ pub(crate) static X11_BACKEND: Lazy<Mutex<Result<Arc<XConnection>, XNotSupported
 
 #[derive(Debug, Clone)]
 pub enum OsError {
+    #[allow(dead_code)]
     Misc(&'static str),
     #[cfg(x11_platform)]
     XNotSupported(XNotSupported),
@@ -251,6 +252,7 @@ impl MonitorHandle {
     }
 
     #[inline]
+    #[cfg(any(x11_platform, wayland_platform))]
     pub fn native_identifier(&self) -> u32 {
         x11_or_wayland!(match self; MonitorHandle(m) => m.native_identifier())
     }
@@ -550,7 +552,10 @@ impl Window {
 
     #[inline]
     pub fn reset_dead_keys(&self) {
-        common::xkb::reset_dead_keys()
+        #[cfg(any(x11_platform, wayland_platform))]
+        common::xkb::reset_dead_keys();
+        #[cfg(kms_platform)]
+        let _ = self;
     }
 
     #[inline]
@@ -587,10 +592,13 @@ impl Window {
     /// Only meaningful on the KMS backend (after `eglSwapBuffers`); a no-op
     /// on X11/Wayland.
     #[inline]
+    #[cfg_attr(not(kms_platform), allow(dead_code))]
     pub fn present(&self) {
-        #[cfg(kms_platform)]
-        if let Window::Kms(ref window) = self {
-            window.present_frame();
+        match self {
+            #[cfg(kms_platform)]
+            Window::Kms(ref window) => window.present_frame(),
+            #[allow(unreachable_patterns)]
+            _ => {},
         }
     }
 
@@ -860,6 +868,7 @@ impl<T: 'static> EventLoop<T> {
     }
 
     #[inline]
+    #[cfg(any(x11_platform, wayland_platform))]
     pub fn is_wayland(&self) -> bool {
         match *self {
             #[cfg(wayland_platform)]
@@ -931,6 +940,7 @@ pub enum ActiveEventLoop {
 
 impl ActiveEventLoop {
     #[inline]
+    #[cfg(any(x11_platform, wayland_platform))]
     pub fn is_wayland(&self) -> bool {
         match *self {
             #[cfg(wayland_platform)]
@@ -1077,6 +1087,7 @@ impl OwnedDisplayHandle {
     pub fn raw_display_handle_rwh_06(
         &self,
     ) -> Result<rwh_06::RawDisplayHandle, rwh_06::HandleError> {
+        #[cfg(any(x11_platform, wayland_platform))]
         use std::ptr::NonNull;
 
         match self {
@@ -1106,6 +1117,7 @@ impl OwnedDisplayHandle {
 /// Returns the minimum `Option<Duration>`, taking into account that `None`
 /// equates to an infinite timeout, not a zero timeout (so can't just use
 /// `Option::min`)
+#[cfg(any(x11_platform, wayland_platform))]
 fn min_timeout(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
     a.map_or(b, |a_timeout| b.map_or(Some(a_timeout), |b_timeout| Some(a_timeout.min(b_timeout))))
 }
