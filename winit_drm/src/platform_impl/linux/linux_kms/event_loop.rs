@@ -948,18 +948,48 @@ impl<T: 'static> EventLoop<T> {
     /// Polls the DRM fd with a zero timeout (non-blocking). Consumes any
     /// pending DRM events so repeated calls don't re-fire `RedrawRequested`.
     fn drain_drm_events(&self) {
-        let Ok(drm) = self.drm.lock() else { return };
-        let Some(fd) = drm.raw_fd() else { return };
+        // NB: the drm lock is scoped so it is dropped before complete_flip,
+        // which locks the same device mutex internally — otherwise we deadlock.
+        let had_flip = self.read_drm_flip();
+        if had_flip {
+            if let Some(window) = self.window() {
+                window.complete_flip();
+            }
+        }
+    }
+
+    /// Poll the DRM fd and return whether a page flip completed.
+    ///
+    /// Drains pending DRM events so the fd doesn't stay readable.
+    fn read_drm_flip(&self) -> bool {
+        let Ok(drm) = self.drm.lock() else { return false };
+        let Some(fd) = drm.raw_fd() else { return false };
 
         let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let ret = unsafe { libc::poll(&mut pollfd, 1, 0) };
         if ret <= 0 || pollfd.revents & libc::POLLIN == 0 {
-            return;
+            return false;
         }
 
         // Drain pending DRM events so the fd doesn't stay readable.
         let events = alacritty_kms::kms::page_flip::receive_events(&drm);
         tracing::trace!("DRM events drained: {events:?}");
+
+        // A completed page flip means the previous scanout buffer can be
+        // released (avoids releasing a buffer that's still being scanned
+        // out, which causes tearing).
+        events.iter().any(|e| matches!(e, alacritty_kms::kms::DrmEvent::PageFlip { .. }))
+    }
+
+    /// The single KMS window, if created.
+    fn window(&self) -> Option<super::Window> {
+        match &self.window_target.p {
+            crate::platform_impl::linux::ActiveEventLoop::Kms(active) => {
+                active.shared.borrow().as_ref().map(|s| s.window.as_ref().clone())
+            },
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
     }
 }
 

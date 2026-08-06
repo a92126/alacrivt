@@ -53,12 +53,15 @@ struct PresentState {
     initialized: bool,
     /// The framebuffer + GBM buffer currently being scanned out.
     ///
-    /// Both are kept alive until a newer frame replaces them: the GBM buffer
-    /// must not be released while DRM is still scanning it out (releasing it
-    /// early lets the pool hand the same buffer to the next frame → tearing),
-    /// and the DRM framebuffer must be explicitly destroyed (dropping it only
-    /// warns).
+    /// Kept alive until the flip completes (see [`PresentContext::complete_flip`]).
     current_fb: Option<(DrmFramebuffer, gbm::BufferObject<()>)>,
+    /// Framebuffers whose page flip has completed and can now be released.
+    ///
+    /// DRM page flips are asynchronous: `page_flip` succeeds immediately but
+    /// the scanout switches at the next vblank. The previous buffer must not
+    /// be released until the flip completes, otherwise GBM may hand the same
+    /// buffer to the next frame while it is still being scanned out → tearing.
+    pending_release: Vec<(DrmFramebuffer, gbm::BufferObject<()>)>,
     /// Saved CRTC state, restored on drop.
     saved_crtc: Option<crate::kms::device::SavedCrtcState>,
 }
@@ -79,6 +82,7 @@ impl PresentContext {
             state: Mutex::new(PresentState {
                 initialized: false,
                 current_fb: None,
+                pending_release: Vec::new(),
                 saved_crtc: None,
             }),
         })
@@ -136,12 +140,12 @@ impl PresentContext {
                     log::trace!("KMS present: page flip on crtc {}", self.crtc.handle);
                 }
 
-                // The previous framebuffer is now replaced on screen: release
-                // its GBM buffer and destroy the DRM framebuffer.
-                if let Some((old_fb, _old_buffer)) = state.current_fb.take() {
-                    let _ = device.destroy_framebuffer(old_fb);
+                // The newly flipped buffer becomes the current scanout target.
+                // The previous one is parked for release once its flip
+                // completes (not released now — it may still be scanned out).
+                if let Some(prev) = state.current_fb.take() {
+                    state.pending_release.push(prev);
                 }
-
                 state.current_fb = Some((fb, buffer));
 
                 Ok(())
@@ -153,6 +157,25 @@ impl PresentContext {
                 let _ = device.destroy_framebuffer(fb);
                 Err(e)
             },
+        }
+    }
+
+    /// Notify that a page flip has completed: the previous scanout buffer can
+    /// now be safely released.
+    ///
+    /// Must be called from the event loop whenever a `PageFlip` DRM event is
+    /// received.
+    pub fn complete_flip(&self) {
+        let device = match self.device.lock() {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        let mut state = match self.state.lock() {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        for (fb, _buffer) in state.pending_release.drain(..) {
+            let _ = device.destroy_framebuffer(fb);
         }
     }
 
@@ -176,6 +199,9 @@ impl PresentContext {
             let _ = device.restore_crtc(saved);
         }
         if let Some((fb, _buffer)) = state.current_fb.take() {
+            let _ = device.destroy_framebuffer(fb);
+        }
+        for (fb, _buffer) in state.pending_release.drain(..) {
             let _ = device.destroy_framebuffer(fb);
         }
 
@@ -219,6 +245,9 @@ impl Drop for PresentContext {
                     let _ = device.restore_crtc(saved);
                 }
                 if let Some((fb, _buffer)) = state.current_fb.take() {
+                    let _ = device.destroy_framebuffer(fb);
+                }
+                for (fb, _buffer) in state.pending_release.drain(..) {
                     let _ = device.destroy_framebuffer(fb);
                 }
             }

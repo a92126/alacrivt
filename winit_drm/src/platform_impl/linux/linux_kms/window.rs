@@ -247,6 +247,12 @@ impl Window {
         }
     }
 
+    /// Notify the presentation context that a page flip completed, so the
+    /// previous scanout buffer can be released.
+    pub(crate) fn complete_flip(&self) {
+        self.present.complete_flip();
+    }
+
     /// Update the autorepeat parameters at runtime (config hot-reload).
     ///
     /// Updates the process-wide autorepeat config; the event loop reads it on
