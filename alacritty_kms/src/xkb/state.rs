@@ -73,6 +73,25 @@ impl XkbState {
         self.state.key_get_one_sym(keycode)
     }
 
+    /// Translate a Linux keycode to its logical UTF-8 text, ignoring
+    /// control/alt modifiers (only Shift/CapsLock effects are kept).
+    ///
+    /// Unlike [`XkbState::key_utf8`], which applies every modifier and thus
+    /// yields control characters (e.g. Ctrl+P -> "\x10"), this returns the
+    /// base character the key would produce without Ctrl/Alt (Ctrl+P -> "p").
+    /// This mirrors how the X11/Wayland backends compute `logical_key`.
+    pub fn key_logical_utf8(&self, linux_keycode: u32) -> String {
+        let keycode = linux_to_xkb(linux_keycode);
+        let layout = self.state.key_get_layout(keycode);
+        let level = self.state.key_get_level(keycode, layout);
+        let keymap = self.state.get_keymap();
+        let syms = keymap.key_get_syms_by_level(keycode, layout, level);
+        match syms.first() {
+            Some(sym) => xkbcommon::xkb::keysym_to_utf8(*sym),
+            None => xkbcommon::xkb::keysym_to_utf8(self.state.key_get_one_sym(keycode)),
+        }
+    }
+
     /// Whether the given modifier is currently active.
     pub fn is_modifier_active(&self, modifier: &str) -> bool {
         let keymap = self.state.get_keymap();
@@ -188,6 +207,29 @@ mod tests {
         assert_eq!(state.key_utf8(32), "\u{4}"); // Ctrl+D -> EOT
         assert_eq!(state.key_utf8(47), "\u{16}"); // Ctrl+V -> SYN
         release(&mut state, 29);
+    }
+
+    #[test]
+    fn logical_key_ignores_ctrl() {
+        let mut state = setup();
+        // Plain 'p': logical == utf8.
+        assert_eq!(state.key_logical_utf8(25), "p");
+        // Ctrl+P: utf8 is the DLE control char, logical stays 'p'.
+        press(&mut state, 29); // KEY_LEFTCTRL
+        assert_eq!(state.key_utf8(25), "\u{10}");
+        assert_eq!(state.key_logical_utf8(25), "p");
+        release(&mut state, 29);
+    }
+
+    #[test]
+    fn logical_key_keeps_shift_uppercase() {
+        let mut state = setup();
+        // Shift+P -> logical 'P' (Shift affects the level).
+        press(&mut state, 42); // KEY_LEFTSHIFT
+        assert_eq!(state.key_utf8(25), "P");
+        assert_eq!(state.key_logical_utf8(25), "P");
+        release(&mut state, 42);
+        assert_eq!(state.key_logical_utf8(25), "p");
     }
 
     #[test]

@@ -51,7 +51,11 @@ fn release(keycode: u32) -> InputEvent {
 fn poll_returns_translated_characters() {
     let mut seat = seat_with(vec![press(30)]); // 'a'
     let events = seat.poll().unwrap();
-    assert_eq!(events, vec![SeatEvent::Character { keycode: 30, text: "a".into() }]);
+    assert_eq!(events, vec![SeatEvent::Character {
+        keycode: 30,
+        text: "a".into(),
+        logical: "a".into()
+    }]);
 }
 
 #[test]
@@ -60,7 +64,7 @@ fn shift_then_letter_gives_uppercase() {
     let events = seat.poll().unwrap();
     assert_eq!(events, vec![
         SeatEvent::Named { keycode: 42, named: NamedKey::Shift },
-        SeatEvent::Character { keycode: 30, text: "A".into() },
+        SeatEvent::Character { keycode: 30, text: "A".into(), logical: "A".into() },
     ]);
 }
 
@@ -78,7 +82,7 @@ fn named_keys_translate() {
         SeatEvent::Named { keycode: 14, named: NamedKey::Backspace },
         SeatEvent::Named { keycode: 28, named: NamedKey::Enter },
         // Tab produces real text, not a named key.
-        SeatEvent::Character { keycode: 15, text: "\t".into() },
+        SeatEvent::Character { keycode: 15, text: "\t".into(), logical: "\t".into() },
         SeatEvent::Named { keycode: 103, named: NamedKey::ArrowUp },
         SeatEvent::Named { keycode: 1, named: NamedKey::Escape },
     ]);
@@ -88,7 +92,11 @@ fn named_keys_translate() {
 fn space_translates_to_character() {
     let mut seat = seat_with(vec![press(57)]); // KEY_SPACE
     let events = seat.poll().unwrap();
-    assert_eq!(events, vec![SeatEvent::Character { keycode: 57, text: " ".into() }]);
+    assert_eq!(events, vec![SeatEvent::Character {
+        keycode: 57,
+        text: " ".into(),
+        logical: " ".into()
+    }]);
 }
 
 #[test]
@@ -96,8 +104,8 @@ fn release_events_are_flagged() {
     let mut seat = seat_with(vec![press(30), release(30)]); // 'a' press + release
     let events = seat.poll().unwrap();
     assert_eq!(events, vec![
-        SeatEvent::Character { keycode: 30, text: "a".into() },
-        SeatEvent::Release { keycode: 30, named: None, text: "a".into() },
+        SeatEvent::Character { keycode: 30, text: "a".into(), logical: "a".into() },
+        SeatEvent::Release { keycode: 30, named: None, text: "a".into(), logical: "a".into() },
     ]);
 }
 
@@ -107,7 +115,11 @@ fn ctrl_c_produces_control_and_character() {
     let events = seat.poll().unwrap();
     // Ctrl itself is a named key; 'c' under ctrl yields the ETX control char (0x03).
     assert_eq!(events[0], SeatEvent::Named { keycode: 29, named: NamedKey::Control });
-    assert_eq!(events[1], SeatEvent::Character { keycode: 46, text: "\u{3}".into() });
+    assert_eq!(events[1], SeatEvent::Character {
+        keycode: 46,
+        text: "\u{3}".into(),
+        logical: "c".into()
+    });
 }
 
 #[test]
@@ -116,8 +128,16 @@ fn ctrl_d_and_ctrl_v_deterministic() {
     let events = seat.poll().unwrap();
     // Ctrl+D -> EOT (0x04), Ctrl+V -> SYN (0x16).
     assert_eq!(events[0], SeatEvent::Named { keycode: 29, named: NamedKey::Control });
-    assert_eq!(events[1], SeatEvent::Character { keycode: 32, text: "\u{4}".into() });
-    assert_eq!(events[2], SeatEvent::Character { keycode: 47, text: "\u{16}".into() });
+    assert_eq!(events[1], SeatEvent::Character {
+        keycode: 32,
+        text: "\u{4}".into(),
+        logical: "d".into()
+    });
+    assert_eq!(events[2], SeatEvent::Character {
+        keycode: 47,
+        text: "\u{16}".into(),
+        logical: "v".into()
+    });
 }
 
 #[test]
@@ -189,9 +209,14 @@ fn caps_lock_toggles_case() {
     let events = seat.poll().unwrap();
     assert_eq!(events, vec![
         SeatEvent::Named { keycode: 58, named: NamedKey::CapsLock },
-        SeatEvent::Release { keycode: 58, named: Some(NamedKey::CapsLock), text: String::new() },
-        SeatEvent::Character { keycode: 30, text: "A".into() },
-        SeatEvent::Release { keycode: 30, named: None, text: "A".into() },
+        SeatEvent::Release {
+            keycode: 58,
+            named: Some(NamedKey::CapsLock),
+            text: String::new(),
+            logical: String::new()
+        },
+        SeatEvent::Character { keycode: 30, text: "A".into(), logical: "A".into() },
+        SeatEvent::Release { keycode: 30, named: None, text: "A".into(), logical: "A".into() },
     ]);
 }
 
@@ -215,12 +240,17 @@ fn full_keyboard_sequence() {
     ]);
     let events = seat.poll().unwrap();
     assert_eq!(events, vec![
-        SeatEvent::Character { keycode: 35, text: "h".into() },
-        SeatEvent::Release { keycode: 35, named: None, text: "h".into() },
-        SeatEvent::Character { keycode: 23, text: "i".into() },
-        SeatEvent::Release { keycode: 23, named: None, text: "i".into() },
+        SeatEvent::Character { keycode: 35, text: "h".into(), logical: "h".into() },
+        SeatEvent::Release { keycode: 35, named: None, text: "h".into(), logical: "h".into() },
+        SeatEvent::Character { keycode: 23, text: "i".into(), logical: "i".into() },
+        SeatEvent::Release { keycode: 23, named: None, text: "i".into(), logical: "i".into() },
         SeatEvent::Named { keycode: 28, named: NamedKey::Enter },
-        SeatEvent::Release { keycode: 28, named: Some(NamedKey::Enter), text: String::new() },
+        SeatEvent::Release {
+            keycode: 28,
+            named: Some(NamedKey::Enter),
+            text: String::new(),
+            logical: "\r".into()
+        },
     ]);
 }
 

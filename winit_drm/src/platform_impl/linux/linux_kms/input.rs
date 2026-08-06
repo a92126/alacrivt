@@ -251,13 +251,13 @@ impl KmsKeyboard {
         self.update_modifiers(event);
 
         match event {
-            SeatEvent::Character { keycode, text } => {
+            SeatEvent::Character { keycode, text, logical } => {
                 // Reconstruct the physical key from the keycode so the
                 // `physical_key` matches the keyboard position.
                 let physical_key = self.physical_key(*keycode);
                 Some(KmsKeyEvent {
                     physical_key,
-                    logical_key: Key::Character(text.clone().into()),
+                    logical_key: Key::Character(logical.clone().into()),
                     text: Some(text.clone().into()),
                     state: ElementState::Pressed,
                 })
@@ -278,7 +278,7 @@ impl KmsKeyboard {
             },
             SeatEvent::Unknown { .. } => None,
             SeatEvent::SwitchVT { .. } => None,
-            SeatEvent::Release { keycode, named, text } => {
+            SeatEvent::Release { keycode, named, text, logical } => {
                 // Reconstruct the released key from the keycode so the
                 // physical key matches the pressed counterpart, and rebuild
                 // the logical key from the carried character/named mapping.
@@ -286,7 +286,9 @@ impl KmsKeyboard {
                 let logical_key = named
                     .and_then(map_named_key)
                     .map(Key::Named)
-                    .or_else(|| (!text.is_empty()).then(|| Key::Character(text.clone().into())))
+                    .or_else(|| {
+                        (!logical.is_empty()).then(|| Key::Character(logical.clone().into()))
+                    })
                     .unwrap_or(Key::Unidentified(crate::keyboard::NativeKey::Unidentified));
                 Some(KmsKeyEvent {
                     physical_key,
@@ -459,7 +461,7 @@ mod tests {
     #[test]
     fn keyboard_translates_character() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Character { keycode: 30, text: "a".into() };
+        let event = SeatEvent::Character { keycode: 30, text: "a".into(), logical: "a".into() };
         let translated = kb.translate(&event).unwrap();
         assert_eq!(translated.logical_key, Key::Character("a".into()));
         assert_eq!(translated.state, ElementState::Pressed);
@@ -478,7 +480,7 @@ mod tests {
     #[test]
     fn window_event_from_character() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Character { keycode: 48, text: "b".into() };
+        let event = SeatEvent::Character { keycode: 48, text: "b".into(), logical: "b".into() };
         let wev =
             seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
                 .unwrap();
@@ -520,6 +522,7 @@ mod tests {
             keycode: 28,
             named: Some(KmsNamedKey::Enter),
             text: String::new(),
+            logical: String::new(),
         };
         let wev =
             seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
@@ -536,7 +539,8 @@ mod tests {
     #[test]
     fn window_event_from_character_release() {
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Release { keycode: 30, named: None, text: "a".into() };
+        let event =
+            SeatEvent::Release { keycode: 30, named: None, text: "a".into(), logical: "a".into() };
         let wev =
             seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
                 .unwrap();
@@ -587,10 +591,11 @@ mod tests {
     #[test]
     fn character_with_control_keycode() {
         // Ctrl+C: seat produces the ETX control character with the 'c' keycode.
+        // The logical key is the base 'c', while text carries the control char.
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Character { keycode: 46, text: "\u{3}".into() };
+        let event = SeatEvent::Character { keycode: 46, text: "\u{3}".into(), logical: "c".into() };
         let translated = kb.translate(&event).unwrap();
-        assert_eq!(translated.logical_key, Key::Character("\u{3}".into()));
+        assert_eq!(translated.logical_key, Key::Character("c".into()));
         assert_eq!(translated.physical_key, PhysicalKey::Code(KeyCode::KeyC));
     }
 
@@ -608,6 +613,7 @@ mod tests {
             keycode: 29,
             named: Some(KmsNamedKey::Control),
             text: String::new(),
+            logical: String::new(),
         })
         .unwrap();
         assert!(kb.modifiers().is_empty());
@@ -623,6 +629,7 @@ mod tests {
             keycode: 42,
             named: Some(KmsNamedKey::Shift),
             text: String::new(),
+            logical: String::new(),
         })
         .unwrap();
         assert!(!kb.modifiers().contains(crate::keyboard::ModifiersState::SHIFT));
@@ -633,7 +640,7 @@ mod tests {
         // Ctrl+C: the seat translates 'c' under ctrl to 0x03; winit must
         // expose that same character via `text_with_all_modifiers`.
         let mut kb = KmsKeyboard::new();
-        let event = SeatEvent::Character { keycode: 46, text: "\u{3}".into() };
+        let event = SeatEvent::Character { keycode: 46, text: "\u{3}".into(), logical: "c".into() };
         let wev =
             seat_event_to_window_event(&mut kb, LinuxWindowId::dummy(), DeviceId::dummy(), &event)
                 .unwrap();

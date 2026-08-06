@@ -17,7 +17,10 @@ pub enum SeatEvent {
     /// Carries the Linux evdev `keycode` so downstream consumers (e.g. the
     /// winit KMS bridge) can re-query the keysym and modifier state via
     /// `XkbState` for accurate `logical_key` + modifiers reconstruction.
-    Character { keycode: u32, text: String },
+    /// `logical` holds the base character without Ctrl/Alt effects (e.g.
+    /// Ctrl+P -> "p"), while `text` carries the full modifier-translated
+    /// output (Ctrl+P -> "\x10").
+    Character { keycode: u32, text: String, logical: String },
     /// A non-character key was pressed (arrows, Enter, Backspace, ...).
     ///
     /// Carries the evdev `keycode` so downstream consumers (autorepeat, key
@@ -34,8 +37,10 @@ pub enum SeatEvent {
     ///
     /// `text` carries the character the key would produce under the current
     /// modifier state (empty for named/non-character keys), so downstream
-    /// consumers can reconstruct the released logical key.
-    Release { keycode: u32, named: Option<crate::xkb::NamedKey>, text: String },
+    /// consumers can reconstruct the released logical key. `logical` holds
+    /// the base character without Ctrl/Alt effects (mirroring the pressed
+    /// `Character` event).
+    Release { keycode: u32, named: Option<crate::xkb::NamedKey>, text: String, logical: String },
 }
 
 impl SeatEvent {
@@ -130,6 +135,7 @@ impl<E: EventSource> Seat<E> {
                 // named key — the terminal needs the actual text.
                 let keysym = self.xkb.key_keysym(event.keycode);
                 let utf8 = self.xkb.key_utf8(event.keycode);
+                let logical = self.xkb.key_logical_utf8(event.keycode);
 
                 // Ctrl+Alt+F1..F12 -> XF86Switch_VT_1..12: request a VT switch.
                 // XKB maps the chord to these consumer keysyms, so they must
@@ -139,7 +145,7 @@ impl<E: EventSource> Seat<E> {
                 }
 
                 if !utf8.is_empty() && keysym_is_character(keysym) {
-                    return SeatEvent::Character { keycode: event.keycode, text: utf8 };
+                    return SeatEvent::Character { keycode: event.keycode, text: utf8, logical };
                 }
 
                 // Non-character keys (arrows, Enter, Backspace, ...) map to a
@@ -151,7 +157,7 @@ impl<E: EventSource> Seat<E> {
 
                 // Printable characters that didn't map to a named key.
                 if !utf8.is_empty() {
-                    return SeatEvent::Character { keycode: event.keycode, text: utf8 };
+                    return SeatEvent::Character { keycode: event.keycode, text: utf8, logical };
                 }
 
                 // No character and no named key: the key is unmapped. Report it
@@ -176,7 +182,8 @@ impl<E: EventSource> Seat<E> {
                         None => (None, utf8),
                     }
                 };
-                SeatEvent::Release { keycode: event.keycode, named, text }
+                let logical = self.xkb.key_logical_utf8(event.keycode);
+                SeatEvent::Release { keycode: event.keycode, named, text, logical }
             },
         }
     }

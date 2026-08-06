@@ -1028,10 +1028,10 @@ mod tests {
     fn translate_mixed_seat_events() {
         let mut keyboard = KmsKeyboard::new();
         let events = vec![
-            SeatEvent::Character { keycode: 30, text: "a".into() },
+            SeatEvent::Character { keycode: 30, text: "a".into(), logical: "a".into() },
             SeatEvent::Named { keycode: 28, named: KmsNamedKey::Enter },
             SeatEvent::Unknown { keycode: 192 },
-            SeatEvent::Release { keycode: 30, named: None, text: "a".into() },
+            SeatEvent::Release { keycode: 30, named: None, text: "a".into(), logical: "a".into() },
         ];
 
         let window_events = translate_seat_events(
@@ -1059,7 +1059,8 @@ mod tests {
     #[test]
     fn translate_preserves_character_semantics() {
         let mut keyboard = KmsKeyboard::new();
-        let events = vec![SeatEvent::Character { keycode: 30, text: "a".into() }];
+        let events =
+            vec![SeatEvent::Character { keycode: 30, text: "a".into(), logical: "a".into() }];
 
         let window_events = translate_seat_events(
             &mut keyboard,
