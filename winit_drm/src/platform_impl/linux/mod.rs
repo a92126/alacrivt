@@ -839,9 +839,20 @@ impl<T: 'static> EventLoop<T> {
                 };
                 return Err(EventLoopError::Os(os_error!(OsError::Misc(msg))));
             },
-            // KMS compiled in, but a display server is present.
+            // KMS compiled in, but a display server is present — refuse to
+            // take over the display from an active desktop (stealing the DRM
+            // master would break the running X/Wayland session).
             #[cfg(kms_platform)]
-            (..) => Backend::Kms,
+            (_, wayland_display, _) => {
+                let msg = if wayland_display {
+                    "a Wayland compositor is running (WAYLAND_DISPLAY set); refusing to take over \
+                     the display via DRM/KMS"
+                } else {
+                    "an X server is running (DISPLAY set); refusing to take over the display via \
+                     DRM/KMS"
+                };
+                return Err(EventLoopError::Os(os_error!(OsError::Misc(msg))));
+            },
         };
 
         // Create the display based on the backend.

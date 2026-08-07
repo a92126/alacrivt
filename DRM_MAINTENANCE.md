@@ -213,6 +213,7 @@ cargo build -p alacritty --no-default-features --features drm --release
 | 渲染 damage 驱动，非 flip 驱动 | flip 完成不自动重绘，静止零刷新（M6） |
 | autorepeat 自建（KMS 无窗口系统），默认 500ms/33ms 沿用 X11 `xset` 惯例，可配置 | kbdrate 只作用于裸 VT 内核路径，对 libinput 无效 |
 | libseat 优先、SIGUSR1/2 兜底；信号处理器只写 self-pipe（async-signal-safe） | VT 切换双路径 + 消除信号上下文死锁（M6 review #1） |
+| 检测到 `DISPLAY`/`WAYLAND_DISPLAY` 时 KMS 后端拒绝启动（报错退出，不 acquire_master） | 避免 DRM 版误入图形桌面抢走 X/Wayland 的 DRM master 破坏会话 |
 
 ## 8. 已知技术债与风险
 
