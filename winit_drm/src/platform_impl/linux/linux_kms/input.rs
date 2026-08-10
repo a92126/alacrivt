@@ -269,10 +269,16 @@ impl KmsKeyboard {
                     Some(key) => Key::Named(key),
                     None => Key::Unidentified(crate::keyboard::NativeKey::Unidentified),
                 };
+                // Use the modifier-translated utf8 (e.g. Ctrl+Space -> NUL)
+                // so `text_with_all_modifiers` matches X11/Wayland, which
+                // derive it from `xkb_state_key_get_utf8`. Without this,
+                // the `Key::to_text` fallback emits a plain space for
+                // Ctrl+Space and applications like tmux can't bind it.
+                let text = self.state.key_utf8(*keycode);
                 Some(KmsKeyEvent {
                     physical_key,
                     logical_key,
-                    text: None,
+                    text: (!text.is_empty()).then(|| text.into()),
                     state: ElementState::Pressed,
                 })
             },
@@ -478,6 +484,28 @@ mod tests {
     }
 
     #[test]
+    fn named_text_matches_x11_utf8() {
+        // Ctrl+Space must carry the NUL control char (not a plain space) so
+        // applications like tmux can bind C-Space — matching X11's
+        // `xkb_state_key_get_utf8` behavior.
+        let mut kb = KmsKeyboard::new();
+        kb.translate(&SeatEvent::Named { keycode: 29, named: KmsNamedKey::Control }).unwrap();
+        let translated =
+            kb.translate(&SeatEvent::Named { keycode: 57, named: KmsNamedKey::Space }).unwrap();
+        assert_eq!(translated.logical_key, Key::Named(NamedKey::Space));
+        assert_eq!(translated.text.as_deref(), Some("\0"));
+    }
+
+    #[test]
+    fn plain_space_text_is_space() {
+        // Unmodified Space keeps its text as a space (no Ctrl control char).
+        let mut kb = KmsKeyboard::new();
+        let translated =
+            kb.translate(&SeatEvent::Named { keycode: 57, named: KmsNamedKey::Space }).unwrap();
+        assert_eq!(translated.text.as_deref(), Some(" "));
+    }
+
+    #[test]
     fn window_event_from_character() {
         let mut kb = KmsKeyboard::new();
         let event = SeatEvent::Character { keycode: 48, text: "b".into(), logical: "b".into() };
@@ -503,11 +531,10 @@ mod tests {
         match wev {
             WindowEvent::KeyboardInput { event, .. } => {
                 assert_eq!(event.logical_key, Key::Named(NamedKey::Enter));
-                assert_eq!(event.text, None);
+                // Named Enter now carries its key_utf8 text ("\r") directly,
+                // matching X11's `text`/`text_with_all_modifiers`.
+                assert_eq!(event.text.as_deref(), Some("\r"));
                 assert_eq!(event.state, ElementState::Pressed);
-                // Named Enter must expose its text via `text_with_all_modifiers`
-                // (fallback to `Key::to_text` → "\r") so alacritty can write
-                // it to the PTY.
                 use crate::platform::modifier_supplement::KeyEventExtModifierSupplement;
                 assert_eq!(event.text_with_all_modifiers(), Some("\r"));
             },
