@@ -79,6 +79,14 @@ pub(crate) struct EventLoop<T: 'static> {
     vt_signal_fd: Option<std::os::fd::OwnedFd>,
     /// Whether the loop is currently running.
     loop_running: bool,
+    /// Whether `WindowEvent::Focused(true)` has been dispatched.
+    ///
+    /// KMS owns the whole display (single window, always focused); the
+    /// window is reported as focused exactly once at startup so alacritty
+    /// draws the normal (solid/blinking) cursor instead of the unfocused
+    /// hollow box. Mirrors Wayland's keyboard-Enter focus event, but for the
+    /// single-window KMS case a one-shot dispatch suffices.
+    focused_sent: bool,
 }
 
 /// Default autorepeat delay before the first repeat (milliseconds).
@@ -538,6 +546,7 @@ impl<T: 'static> EventLoop<T> {
             _session_state: session_state,
             vt_signal_fd,
             loop_running: false,
+            focused_sent: false,
         })
     }
 
@@ -653,6 +662,21 @@ impl<T: 'static> EventLoop<T> {
         // Drain SIGUSR1/SIGUSR2 VT-switch notifications (delivered via the
         // eventfd by the async-signal-safe handler).
         self.drain_vt_signal();
+
+        // KMS owns the whole display: the (single) window is always focused.
+        // Report it as focused exactly once so alacritty draws the normal
+        // solid/blinking cursor instead of the unfocused hollow box.
+        if !self.focused_sent {
+            self.focused_sent = true;
+            callback(
+                Event::WindowEvent {
+                    window_id: crate::window::WindowId(self.window_id()),
+                    event: crate::event::WindowEvent::Focused(true),
+                },
+                &self.window_target,
+            );
+            had_events = true;
+        }
 
         // Reconcile the libinput suspend/resume state with the VT-switch
         // hooks (SIGUSR/libseat callbacks set the desired state).
