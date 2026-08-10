@@ -225,10 +225,10 @@ cargo build -p alacritty --no-default-features --features drm --release
 - `issue_0803_m2/m3/m4/m5/m6.md`：各里程碑归档（多数已闭环；m6 余 SIGUSR/e2e 等低项）。
 - `issue_0803_logical_key.md` / `issue_0803_kms_xkb_alignment.md` / `issue_0803_kms_clipboard.md`：M6 后回归修复归档（logical_key 语义、xkb 对齐 + Modifiers 时序、内存剪贴板）。
 - **待处理低优先级项（M6 后回归 review 发现，作者后续开发）**：
-  - `issue_0803_m3.md#5`：`NamedKey::MediaAudioPrev/Next` 不可达死变体（`c3077446` 后无生产者），建议删除与 winit 对齐。
-  - `issue_0803_m3.md#3`：keysym `0xff00..0xff12` 兜底分支仍为死代码（Return/Tab/BackSpace/Clear 已显式映射）。
+  - `issue_0803_m3.md#5`：`NamedKey::MediaAudioPrev/Next` 不可达死变体 —— ✅ 已修复（删除变体 + 匹配臂，全量测试通过）。
+  - `issue_0803_m3.md#3`：keysym `0xff00..0xff12` 兜底分支极少命中（Linefeed 等非物理键；非严格死代码，与 X11 的 `Unidentified` 语义一致），保留以表达未映射意图。
   - `issue_0803_kms_xkb_alignment.md#4`：Ctrl+Space/Ctrl+Tab 的 `text_with_all_modifiers` 回退 `to_text`（丢失 Ctrl 控制字符），与 X11 微偏。
-  - `issue_0803_m6.md#7`：VT 切走/切回未派发 `Focused(false/true)`，光标状态一致性增强项。
+- **已关闭项（用户确认）**：`issue_0803_m6.md#7` VT 切换不派发 `Focused(false/true)` —— ✅ 用户确认的既有行为（KMS 单窗口独占，VT 切换不视为失焦），无需修复。
 - `uncover_test.md`：M3 测试覆盖缺口记录（已闭环）。
 - unsafe Send+Sync 断言：`SeatSession` / `Seat` / `DrmDevice` / `GbmSurface` / `Window`（均有文档化理由，引入多线程前需复审）。
 - e2e 像素验证未全自动化（仅 kms_egl_demo 渲染链 PPM；终端内容像素需 vkms 输出截取）。

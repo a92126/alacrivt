@@ -106,8 +106,6 @@ fn map_named_key(key: KmsNamedKey) -> Option<NamedKey> {
         MediaFastForward => NamedKey::MediaFastForward,
         MediaTrackPrevious => NamedKey::MediaTrackPrevious,
         MediaTrackNext => NamedKey::MediaTrackNext,
-        MediaAudioNext => NamedKey::MediaTrackNext,
-        MediaAudioPrev => NamedKey::MediaTrackPrevious,
         AudioVolumeDown => NamedKey::AudioVolumeDown,
         AudioVolumeMute => NamedKey::AudioVolumeMute,
         AudioVolumeUp => NamedKey::AudioVolumeUp,

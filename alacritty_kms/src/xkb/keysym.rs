@@ -142,8 +142,6 @@ pub enum NamedKey {
     BrowserRefresh,
     BrowserSearch,
     BrowserStop,
-    MediaAudioPrev,
-    MediaAudioNext,
     F1,
     F2,
     F3,

@@ -20,12 +20,12 @@
 - **建议修复方向**：改名为 `media_key_maps_to_named` / `arbitrary_unmapped_key_is_unknown`，并在注释中说明 evdev 无 >F24 键码的事实。
 - **修复节点**：**M4 验收**顺带修复。
 
-## 3. [低] `Pipe` trait 多余抽象 + `0xff00..0xff12` 死分支
+## 3. [低] `Pipe` trait 多余抽象 + `0xff00..0xff12` 兜底分支极少命中
 
 - **位置**：`alacritty_kms/src/input/seat.rs:107-115`；`alacritty_kms/src/xkb/keysym.rs:304-308`
-- **问题**：`Pipe` 仅用于 `seat.rs:90` 一处，`keysym_to_named(self.xkb.key_keysym(...))` 更直白；keysym 的 `0xff00..0xff12` 分支属死代码 —— 其中 Return/Tab/BackSpace/Clear 已被显式 arm 匹配（`c3077446` 补齐 Clear 映射后），余下 Linefeed(0xff0a) 等仍无映射，该兜底分支永不命中。
-- **建议修复方向**：删除 `Pipe` trait；将该分支改为显式映射或删除。
-- **修复节点**：**M5 验收前**整体优化时处理（与低优先级项一并）。`Pipe` trait 已于 M3 复核删除，`0xff00..0xff12` 死分支仍存。
+- **问题**：`Pipe` 仅用于 `seat.rs:90` 一处，`keysym_to_named(self.xkb.key_keysym(...))` 更直白；keysym 的 `0xff00..0xff12` 分支中 Return/Tab/BackSpace/Clear 已被显式 arm 匹配（`c3077446` 补齐 Clear 映射后），余下 Linefeed(0xff0a) 等无映射 keysym 在真实键盘上极少产生（Linefeed 非物理键），故该兜底分支实际几乎不命中。**注意**：分支并非严格死代码——若 xkb 产出 Linefeed 等仍会命中并返回 None；`common/xkb` 的 `keysym_to_key` 对 Linefeed 同样注释未映射（落入 `Unidentified`），两侧语义一致。
+- **建议修复方向**：删除 `Pipe` trait（已删）；`0xff00..0xff12` 分支保留以显式表达"该范围未映射键"意图，无需删除（删除后 fall-through 到通用 `_` 行为相同，但丢失注释意图）。
+- **修复节点**：**M5 验收前**整体优化时处理（与低优先级项一并）。`Pipe` trait 已于 M3 复核删除，`0xff00..0xff12` 兜底分支保留（极少命中，与 X11 语义一致）。
 
 ## 4. [低] `LibinputContext::dispatch()` 公共方法冗余
 
@@ -38,8 +38,8 @@
 
 - **位置**：`alacritty_kms/src/xkb/keysym.rs:145-146`
 - **问题**：M3 的 `NamedKey` 枚举镜像 winit 变体时包含了 `MediaAudioPrev/Next`，但 `keysym_to_named` 从未产生它们（winit 也没有对应变体）；`c3077446` 将 `XF86_AudioPrev/Next` 改映射到 `MediaTrackPrevious/Next` 后，这两个变体完全不可达，仅剩 winit `map_named_key` 中永不命中的匹配臂。
-- **建议修复方向**：删除这两个变体及 `map_named_key` 中对应匹配臂，使 KMS `NamedKey` 与 winit 对齐。
-- **修复节点**：后续整体优化时处理（与低优先级项一并）。
+- **修复（已完成）**：✅ 删除枚举变体 `MediaAudioPrev/Next` 及 `map_named_key` 中对应匹配臂，KMS `NamedKey` 与 winit 对齐；全量测试通过（alacritty_kms 44 + winit kms 32），clippy 零、fmt 干净。
+- **修复节点**：✅ 已修复。
 
 ---
 
