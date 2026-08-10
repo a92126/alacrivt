@@ -294,4 +294,110 @@ mod tests {
         assert_eq!(state.key_utf8(30), "a");
         release(&mut state, 30);
     }
+
+    /// Linux evdev keycodes used by the modifier-matrix tests.
+    ///
+    /// Space=57, Tab=15, P=25, V=47, Shift=42, Ctrl=29, Alt=56.
+    const SPACE: u32 = 57;
+    const TAB: u32 = 15;
+    const KEY_P: u32 = 25;
+    const KEY_V: u32 = 47;
+    const SHIFT: u32 = 42;
+    const CTRL: u32 = 29;
+    const ALT: u32 = 56;
+
+    /// The logical key for a chord must only reflect Shift/CapsLock, never
+    /// Ctrl/Alt — matching X11/Wayland where `logical_key` is the base key.
+    #[test]
+    fn modifier_matrix_logical_ignores_ctrl_alt() {
+        // Plain.
+        let state = setup();
+        assert_eq!(state.key_logical_utf8(SPACE), " ");
+        assert_eq!(state.key_logical_utf8(KEY_P), "p");
+        assert_eq!(state.key_logical_utf8(KEY_V), "v");
+
+        // + Shift (uppercases letters; Space unchanged).
+        let mut state = setup();
+        press(&mut state, SHIFT);
+        assert_eq!(state.key_logical_utf8(SPACE), " ");
+        assert_eq!(state.key_logical_utf8(KEY_P), "P");
+        assert_eq!(state.key_logical_utf8(KEY_V), "V");
+        release(&mut state, SHIFT);
+
+        // + Ctrl (logical unchanged; utf8 becomes control char).
+        let mut state = setup();
+        press(&mut state, CTRL);
+        assert_eq!(state.key_logical_utf8(SPACE), " ");
+        assert_eq!(state.key_logical_utf8(KEY_P), "p");
+        assert_eq!(state.key_logical_utf8(KEY_V), "v");
+        release(&mut state, CTRL);
+
+        // + Shift + Ctrl (Shift uppercases; Ctrl still ignored).
+        let mut state = setup();
+        press(&mut state, SHIFT);
+        press(&mut state, CTRL);
+        assert_eq!(state.key_logical_utf8(SPACE), " ");
+        assert_eq!(state.key_logical_utf8(KEY_P), "P");
+        assert_eq!(state.key_logical_utf8(KEY_V), "V");
+        release(&mut state, CTRL);
+        release(&mut state, SHIFT);
+
+        // + Alt (logical unchanged).
+        let mut state = setup();
+        press(&mut state, ALT);
+        assert_eq!(state.key_logical_utf8(KEY_P), "p");
+        assert_eq!(state.key_logical_utf8(SPACE), " ");
+        release(&mut state, ALT);
+
+        // + Ctrl + Shift + Alt.
+        let mut state = setup();
+        press(&mut state, CTRL);
+        press(&mut state, SHIFT);
+        press(&mut state, ALT);
+        assert_eq!(state.key_logical_utf8(KEY_P), "P");
+        assert_eq!(state.key_logical_utf8(SPACE), " ");
+        release(&mut state, ALT);
+        release(&mut state, SHIFT);
+        release(&mut state, CTRL);
+    }
+
+    /// Ctrl+Shift+Space must keep Space as the logical key (matching X11),
+    /// so the `Space` binding (ToggleViMode) fires.
+    #[test]
+    fn ctrl_shift_space_keeps_space_logical() {
+        let mut state = setup();
+        press(&mut state, CTRL);
+        press(&mut state, SHIFT);
+        // keysym stays space.
+        assert_eq!(state.key_keysym(SPACE).raw(), 0x20);
+        // utf8 under Ctrl+Shift is the NUL control char (non-empty).
+        assert_eq!(state.key_utf8(SPACE), "\u{0}");
+        // logical is the base space character.
+        assert_eq!(state.key_logical_utf8(SPACE), " ");
+        release(&mut state, SHIFT);
+        release(&mut state, CTRL);
+    }
+
+    /// Ctrl+Shift+V: utf8 is SYN (0x16) regardless of Shift, logical is 'V'.
+    #[test]
+    fn ctrl_shift_v_logical_and_text() {
+        let mut state = setup();
+        press(&mut state, CTRL);
+        press(&mut state, SHIFT);
+        assert_eq!(state.key_utf8(KEY_V), "\u{16}");
+        assert_eq!(state.key_logical_utf8(KEY_V), "V");
+        release(&mut state, SHIFT);
+        release(&mut state, CTRL);
+    }
+
+    /// Plain Space/Tab must be named keys, not characters (X11 parity).
+    #[test]
+    fn space_tab_are_named_keys() {
+        let state = setup();
+        assert_eq!(state.key_keysym(SPACE).raw(), 0x20);
+        assert_eq!(state.key_keysym(TAB).raw(), 0xff09);
+        // utf8 still yields the textual form for the terminal.
+        assert_eq!(state.key_utf8(SPACE), " ");
+        assert_eq!(state.key_utf8(TAB), "\t");
+    }
 }

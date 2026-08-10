@@ -717,11 +717,10 @@ impl<T: 'static> EventLoop<T> {
             let window_id = self.window_id();
             let winit_window_id = crate::window::WindowId(window_id);
             let device_id = DeviceId::dummy();
-            let old_mods = self.keyboard.modifiers();
+            let mut last_sent_mods = self.keyboard.modifiers();
 
             // Track the held key for autorepeat as events are translated.
             let mut key_repeat = self.key_repeat.take();
-            let mut window_events = Vec::new();
             for seat_event in &seat_events {
                 // Ctrl+Alt+Fn -> XF86Switch_VT_n: perform the VT switch here
                 // (it is not a window/terminal key event).
@@ -742,37 +741,37 @@ impl<T: 'static> EventLoop<T> {
                     device_id,
                     seat_event,
                 ) {
+                    // Emit `ModifiersChanged` before the key event whenever the
+                    // modifier state changed since the last one was delivered
+                    // (e.g. Ctrl held for a shortcut). This mirrors X11, where
+                    // the modifier state is updated before each key press, so
+                    // alacritty's bindings see the current mods.
+                    let new_mods = self.keyboard.modifiers();
+                    if new_mods != last_sent_mods {
+                        last_sent_mods = new_mods;
+                        callback(
+                            Event::WindowEvent {
+                                window_id: winit_window_id,
+                                event: crate::event::WindowEvent::ModifiersChanged(
+                                    crate::event::Modifiers::from(new_mods),
+                                ),
+                            },
+                            &self.window_target,
+                        );
+                    }
+
                     if let crate::event::WindowEvent::KeyboardInput { event, .. } = &window_event {
                         let keycode = seat_event.keycode();
                         self.update_key_repeat(&mut key_repeat, keycode, event, seat_event);
                         self.handle_vt_switch(event);
                     }
-                    window_events.push(window_event);
+                    callback(
+                        Event::WindowEvent { window_id: winit_window_id, event: window_event },
+                        &self.window_target,
+                    );
                 }
             }
             self.key_repeat = key_repeat;
-
-            // Emit `ModifiersChanged` if the modifier state changed during
-            // this batch of key events (e.g. Ctrl held for a shortcut).
-            let new_mods = self.keyboard.modifiers();
-            if new_mods != old_mods {
-                callback(
-                    Event::WindowEvent {
-                        window_id: winit_window_id,
-                        event: crate::event::WindowEvent::ModifiersChanged(
-                            crate::event::Modifiers::from(new_mods),
-                        ),
-                    },
-                    &self.window_target,
-                );
-            }
-
-            for window_event in window_events {
-                callback(
-                    Event::WindowEvent { window_id: winit_window_id, event: window_event },
-                    &self.window_target,
-                );
-            }
         }
 
         // Synthesize key repeats for a held key.

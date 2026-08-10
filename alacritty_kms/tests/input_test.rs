@@ -81,22 +81,19 @@ fn named_keys_translate() {
     assert_eq!(events, vec![
         SeatEvent::Named { keycode: 14, named: NamedKey::Backspace },
         SeatEvent::Named { keycode: 28, named: NamedKey::Enter },
-        // Tab produces real text, not a named key.
-        SeatEvent::Character { keycode: 15, text: "\t".into(), logical: "\t".into() },
+        // Tab maps to a named key (matching X11/Wayland), the terminal gets
+        // "\t" via `Key::to_text` downstream.
+        SeatEvent::Named { keycode: 15, named: NamedKey::Tab },
         SeatEvent::Named { keycode: 103, named: NamedKey::ArrowUp },
         SeatEvent::Named { keycode: 1, named: NamedKey::Escape },
     ]);
 }
 
 #[test]
-fn space_translates_to_character() {
+fn space_translates_to_named() {
     let mut seat = seat_with(vec![press(57)]); // KEY_SPACE
     let events = seat.poll().unwrap();
-    assert_eq!(events, vec![SeatEvent::Character {
-        keycode: 57,
-        text: " ".into(),
-        logical: " ".into()
-    }]);
+    assert_eq!(events, vec![SeatEvent::Named { keycode: 57, named: NamedKey::Space }]);
 }
 
 #[test]
