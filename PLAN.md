@@ -546,3 +546,14 @@ impl HasDisplayHandle for KmsEventLoop {
 - [x] M6: 对接 alacritty damage 重绘与 DRM page flip 同步 - 仅在 damage 非空时提交 flip — 2026-08-06 完成（实机静止零刷新/输入刷新）
 - [ ] M6: 编写端到端集成测试 - vkms + llvmpipe 下启动 alacritty + PTY 注入字符 + GBM buffer 像素验证，约 300 行（可延后）
 - [x] M6: 系统集成与制品验证 - cargo build --features drm --release 产出独立二进制 + 全链路人工确认 — 2026-08-06 完成（实机 Radeon GPU 全链路验证）
+
+## 回归修复阶段（M6 后，drm_0803 分支）
+
+> 里程碑交付后的实机回归发现与修复，每个对应独立 commit + issue 归档。
+
+- [x] R1: 非黑背景画面撕裂 — page flip 完成前旧 buffer 被 GBM 提前回收（pending_release 队列，flip 完成才释放；read_drm_flip 锁外调 complete_flip 防死锁）— 提交 04b1696f，实机验证撕裂消失
+- [x] R2: X11 桌面误入 DRM 版破坏会话 — auto 后端选择检测到 `DISPLAY`/`WAYLAND_DISPLAY` 时拒绝启动（不 acquire_master）— 提交 86e3a35e，纯 VT 不受影响
+- [x] R3: 光标空心方块 — KMS 未派发 `Focused(true)`（`focused_sent` 一次性派发，KMS 单窗口恒聚焦）— 提交 a7a59b4f，实机光标正常
+- [x] R4: 键盘语义对齐 X11 — logical_key 用基础字符（R4a，提交 106d05b8）；Space/Tab 走 Named + ModifiersChanged 交错派发 + keysym_to_named 补齐 197 条（R4b，提交 c3077446，含 issue_0803_kms_xkb_alignment）— kvm 实测 Ctrl+Shift+Space 激活 vi 模式
+- [x] R5: KMS 内存剪贴板 — MemoryClipboardContext（单字符串）替代 NopClipboard，Selection 回退主 Clipboard — 提交 a89afb3f（含 issue_0803_kms_clipboard），实机 vi 复制→Ctrl+Shift+V 粘贴链路跑通
+- [ ] M6 遗留: vkms + llvmpipe 端到端像素验证（同前，仍可延后）

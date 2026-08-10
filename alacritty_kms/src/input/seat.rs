@@ -198,7 +198,7 @@ fn keysym_to_switch_vt(keysym: xkbcommon::xkb::Keysym) -> Option<u32> {
     // XF86Switch_VT_1 = 0x1008FE01 .. XF86Switch_VT_12 = 0x1008FE0C.
     const XF86_SWITCH_VT_1: u32 = 0x1008FE01;
     let raw = keysym.raw();
-    if raw >= XF86_SWITCH_VT_1 && raw < XF86_SWITCH_VT_1 + 12 {
+    if (XF86_SWITCH_VT_1..XF86_SWITCH_VT_1 + 12).contains(&raw) {
         Some(raw - XF86_SWITCH_VT_1 + 1)
     } else {
         None

@@ -214,10 +214,16 @@ cargo build -p alacritty --no-default-features --features drm --release
 | autorepeat 自建（KMS 无窗口系统），默认 500ms/33ms 沿用 X11 `xset` 惯例，可配置 | kbdrate 只作用于裸 VT 内核路径，对 libinput 无效 |
 | libseat 优先、SIGUSR1/2 兜底；信号处理器只写 self-pipe（async-signal-safe） | VT 切换双路径 + 消除信号上下文死锁（M6 review #1） |
 | 检测到 `DISPLAY`/`WAYLAND_DISPLAY` 时 KMS 后端拒绝启动（报错退出，不 acquire_master） | 避免 DRM 版误入图形桌面抢走 X/Wayland 的 DRM master 破坏会话 |
+| `logical_key` 用基础字符（含 Ctrl 的控制字符只在 `text`/`text_with_all_modifiers`） | 与 X11/Wayland 的 `key()` 语义对齐，kitty 协议键码编码正确（Ctrl+P → `\x1b[112;5u`） |
+| `ModifiersChanged` 在每个 KeyboardInput 前交错派发（镜像 X11 `update_mods_from_core_event`） | KMS 的 seat 事件一批到达（press+release 同批），否则 alacritty 的 `ctx.modifiers()` 恒空，修饰组合 binding 全失效 |
+| Space/Tab 报告为 `Named(Space)`/`Named(Tab)`（text 由下游 `Key::to_text` 重构） | 与 X11/Wayland 一致，`Space+Ctrl+Shift` 等 binding 可匹配 |
+| `keysym_to_named` 与 `common/xkb` 的 `keysym_to_key` 对齐（197 条生效映射）+ 表驱动测试守护 | 消除 KMS 与 X11 的 keysym→key 映射差异（双实现，靠共享测试向量对齐） |
+| DRM 构建用内存剪贴板 `MemoryClipboardContext`（单字符串），Selection 回退到主 Clipboard | KMS 无剪贴板服务；单槽即可覆盖 vi 复制→Ctrl+Shift+V 粘贴；Selection 无鼠标 PRIMARY 场景 |
 
 ## 8. 已知技术债与风险
 
 - `issue_0803_m2/m3/m4/m5/m6.md`：各里程碑归档（多数已闭环；m6 余 SIGUSR/e2e 等低项）。
+- `issue_0803_logical_key.md` / `issue_0803_kms_xkb_alignment.md` / `issue_0803_kms_clipboard.md`：M6 后回归修复归档（logical_key 语义、xkb 对齐 + Modifiers 时序、内存剪贴板）。
 - `uncover_test.md`：M3 测试覆盖缺口记录（已闭环）。
 - unsafe Send+Sync 断言：`SeatSession` / `Seat` / `DrmDevice` / `GbmSurface` / `Window`（均有文档化理由，引入多线程前需复审）。
 - e2e 像素验证未全自动化（仅 kms_egl_demo 渲染链 PPM；终端内容像素需 vkms 输出截取）。
@@ -227,4 +233,5 @@ cargo build -p alacritty --no-default-features --features drm --release
 
 - `PLAN.md`：里程碑计划、headless/实机验证记录、TODO。
 - `issue_0803_m2~m6.md`：逐里程碑 code review 归档（问题、决策、修复节点）。
+- `issue_0803_logical_key.md` / `issue_0803_kms_xkb_alignment.md` / `issue_0803_kms_clipboard.md`：M6 后回归修复归档。
 - `scripts/check_fork_diff.sh`：fork 分叉面守护（本指引第 3 节的可执行形式）。
