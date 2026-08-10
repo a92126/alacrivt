@@ -42,6 +42,14 @@
 - **问题**：真实 GPU 全链路已验证（Radeon），但自动化 e2e（vkms+llvmpipe）像素验证未实现。
 - **处理（脚本就绪）**：✅ `scripts/kms_e2e_test.sh`（可选，探测 vkms 模块，有则跑：LIBGL_ALWAYS_SOFTWARE=1 + llvmpipe 启动 alacritty DRM + kms_egl_demo PPM 像素验证；无则跳过）。需 vkms 内核模块环境才能运行。
 
+## 7. [低] VT 切走时无 `Focused(false)` 事件（KMS Focused 事件处理不完整）
+
+- **位置**：`winit_drm/src/platform_impl/linux/linux_kms/event_loop.rs`（`focused_sent` 一次性派发）+ `SessionState::suspend/resume`
+- **问题**：M4 后端创建起从未派发 `Focused`；`a7a59b4f` 补了启动时一次性 `Focused(true)`（修复空心光标），但 **VT 切走（suspend）时未派发 `Focused(false)`，切回（resume）也未再派发 `Focused(true)`**。X11/Wayland 在失焦/重获焦点时都会派发，alacritty 据此切换 `terminal.is_focused`。
+- **影响**：切到其他 VT 时 alacritty 仍认为聚焦（光标继续闪烁绘制）；切回时若 `focused_sent` 已 true 则不再重复派发 `Focused(true)`（无碍，因从未失焦标记）。属视觉/状态一致性增强，非功能故障。
+- **建议修复方向**：`SessionState::suspend` 时经事件循环派发 `Focused(false)`，`resume` 时派发 `Focused(true)`（复用 `redraw_requested` 之类的跨线程信号，或直接在主循环 reconcile 处派发）。
+- **修复节点**：后续迭代（低优先级增强项）。
+
 ---
 
 ## 说明

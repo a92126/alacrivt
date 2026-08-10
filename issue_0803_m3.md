@@ -23,9 +23,9 @@
 ## 3. [低] `Pipe` trait 多余抽象 + `0xff00..0xff12` 死分支
 
 - **位置**：`alacritty_kms/src/input/seat.rs:107-115`；`alacritty_kms/src/xkb/keysym.rs:304-308`
-- **问题**：`Pipe` 仅用于 `seat.rs:90` 一处，`keysym_to_named(self.xkb.key_keysym(...))` 更直白；keysym 的 `0xff00..0xff12` 分支中 Return/Tab/BackSpace 已被前置 arm 匹配，余下 Clear(0xff0b)/Linefeed 等虽有 `NamedKey::Clear/Enter` 却未映射，属死代码。
+- **问题**：`Pipe` 仅用于 `seat.rs:90` 一处，`keysym_to_named(self.xkb.key_keysym(...))` 更直白；keysym 的 `0xff00..0xff12` 分支属死代码 —— 其中 Return/Tab/BackSpace/Clear 已被显式 arm 匹配（`c3077446` 补齐 Clear 映射后），余下 Linefeed(0xff0a) 等仍无映射，该兜底分支永不命中。
 - **建议修复方向**：删除 `Pipe` trait；将该分支改为显式映射或删除。
-- **修复节点**：**M5 验收前**整体优化时处理（与低优先级项一并）。
+- **修复节点**：**M5 验收前**整体优化时处理（与低优先级项一并）。`Pipe` trait 已于 M3 复核删除，`0xff00..0xff12` 死分支仍存。
 
 ## 4. [低] `LibinputContext::dispatch()` 公共方法冗余
 
@@ -33,6 +33,13 @@
 - **问题**：`EventSource::keyboard_events` 已内部调用 dispatch，M4 事件循环只需走 `Seat::poll()`；单独暴露的 `dispatch()` 易被误用造成双重分发（现有幂等测试已覆盖该行为，但 API 面可精简或文档化调用约定）。
 - **建议修复方向**：M4 接入事件循环时确认唯一调用路径，或将 `dispatch` 设为私有/仅文档说明"由 keyboard_events 统一处理"。
 - **修复节点**：**M4 验收**（接入事件循环时确认）。
+
+## 5. [低] `NamedKey::MediaAudioPrev/Next` 不可达死变体
+
+- **位置**：`alacritty_kms/src/xkb/keysym.rs:145-146`
+- **问题**：M3 的 `NamedKey` 枚举镜像 winit 变体时包含了 `MediaAudioPrev/Next`，但 `keysym_to_named` 从未产生它们（winit 也没有对应变体）；`c3077446` 将 `XF86_AudioPrev/Next` 改映射到 `MediaTrackPrevious/Next` 后，这两个变体完全不可达，仅剩 winit `map_named_key` 中永不命中的匹配臂。
+- **建议修复方向**：删除这两个变体及 `map_named_key` 中对应匹配臂，使 KMS `NamedKey` 与 winit 对齐。
+- **修复节点**：后续整体优化时处理（与低优先级项一并）。
 
 ---
 

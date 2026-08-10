@@ -27,6 +27,14 @@
 
 - **修复（已完成）**：✅ `keysym.rs` 新增 `matches_x11_keysym_to_key` 表驱动测试（197 条向量，从 `common/xkb` 生效映射派生），守护两侧 keysym→key 映射一致；`state.rs` 新增 modifier 矩阵测试（named/ascii × Shift/Ctrl/Alt）与 `ctrl_shift_space_keeps_space_logical`；`input_test.rs` Space/Tab 断言更新为 Named。
 
+## 4. [低] Ctrl+Space / Ctrl+Tab 的 text 语义与 X11 微偏
+
+- **位置**：`alacritty_kms/src/input/seat.rs`（Space/Tab 改走 Named 后丢弃 utf8）+ `winit_drm/.../linux_kms/input.rs`（`text_with_all_modifiers` 对 Named 回退 `Key::to_text`）
+- **问题**：本次修复（Space/Tab → Named）使 plain 与 Shift 场景的文本正确（`to_text` → `" "`/`"\t"`），但 **Ctrl+Space / Ctrl+Tab 的修饰控制字符被丢弃**：seat 的 `utf8` 在 Ctrl 下是控制字符（如 Ctrl+Space → NUL），Named 分支不再携带它，`text_with_all_modifiers` 回退到 `to_text()`=`" "`。X11 下该组合的 `text_with_all_modifiers` 是控制字符，两者语义微偏。
+- **影响**：仅影响 Ctrl+Space/Ctrl+Tab 等"Named 键 + Ctrl"组合的 PTY 写入（终端收到 `" "` 而非控制字符）。此类组合极罕见，终端影响很小。
+- **建议修复方向**：`SeatEvent::Named` 同时携带 `text`（含 Ctrl 效果），winit 桥接优先用 `text` 填 `text_with_all_modifiers`，`to_text` 仅作 None 兜底。
+- **修复节点**：后续整体优化时处理（与低优先级项一并）。
+
 ---
 
 ## 说明
