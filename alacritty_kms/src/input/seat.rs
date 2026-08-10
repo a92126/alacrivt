@@ -168,13 +168,13 @@ impl<E: EventSource> Seat<E> {
                 let keysym = self.xkb.key_keysym(event.keycode);
                 let utf8 = self.xkb.key_utf8(event.keycode);
                 // Mirror the pressed path: non-character keys map to a named
-                // key, printable keys carry their character.
-                let (named, text) = match keysym_to_named(keysym) {
-                    Some(named) => (Some(named), String::new()),
-                    None => (None, utf8),
-                };
+                // key, printable keys carry their character. Named keys carry
+                // their modifier-translated utf8 too (e.g. Ctrl+Space -> NUL)
+                // so the release `text_with_all_modifiers` matches X11/Wayland,
+                // symmetric with the pressed `Named` branch.
+                let named = keysym_to_named(keysym);
                 let logical = self.xkb.key_logical_utf8(event.keycode);
-                SeatEvent::Release { keycode: event.keycode, named, text, logical }
+                SeatEvent::Release { keycode: event.keycode, named, text: utf8, logical }
             },
         }
     }

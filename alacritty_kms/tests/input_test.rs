@@ -245,7 +245,7 @@ fn full_keyboard_sequence() {
         SeatEvent::Release {
             keycode: 28,
             named: Some(NamedKey::Enter),
-            text: String::new(),
+            text: "\r".into(),
             logical: "\r".into()
         },
     ]);

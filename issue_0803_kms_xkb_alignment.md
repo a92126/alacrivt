@@ -36,7 +36,7 @@
 - **影响矩阵**（与 X11 字节级一致）：Space→`" "`、Enter→`"\r"`、Tab→`"\t"`、Backspace→`"\x08"`、方向键→None、**Ctrl+Space→NUL**、Ctrl+Tab→控制字符。
 - **验证**：kvm 实测 tmux `C-Space` 绑定触发（`ctrl-space-hit` 写入文件）；`Ctrl+Shift+Space` 仍被 alacritty 消费（ToggleViMode），tmux 不触发（预期）；普通 Space/Enter/Tab 文本正确。
 - **测试**：新增 `named_text_matches_x11_utf8`（Ctrl+Space→NUL）+ `plain_space_text_is_space`；更新 `window_event_from_named`（Enter text 现为 `"\r"`）。
-- **修复节点**：✅ 已修复（`db1670dc`）。
+- **修复节点**：✅ 已修复（`9e2082e1`）。
 
 ---
 
