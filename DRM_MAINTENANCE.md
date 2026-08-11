@@ -87,11 +87,14 @@ glutin 0.32.x <── 不 patch（rwh 0.6 的 RawDisplayHandle::Gbm / RawWindowH
 
 ### 3.2 alacritty 主项目（相对上游 master 基线 `a0123b81`）
 
+> 本清单由 `scripts/check_fork_diff.sh --alacritty-upstream <上游 checkout>` 自动守护（与 `ALACRITTY_MODIFIED_WHITELIST` 一致）；新增 DRM 改动文件时同步更新脚本白名单与本表。
+
 | 文件 | 修改内容 |
 |---|---|
 | `Cargo.toml` | `drm` feature（`alacritty_kms` + `winit/kms` + `glutin/egl`） |
-| `Cargo.lock` | 随依赖更新 |
+| `Cargo.lock` | 随依赖更新（workspace 级，随上游/依赖升级变动，不设白名单） |
 | `src/main.rs` | compile_error 放行 drm + x11/wayland 互斥提示；`config::load` 提前（autorepeat 参数需在 EventLoop 构建前拿到）+ `EventLoopBuilderExtKms::with_autorepeat`；"Running on DRM/KMS" 日志 |
+| `src/clipboard.rs` | `MemoryClipboardContext`（DRM 内存剪贴板，`#[cfg(feature="drm")]`）+ `store` 对 `(Selection, None)` 回退到主 Clipboard（vi 选择可粘贴） |
 | `src/display/mod.rs` | `swap_buffers` 成功后按 `RawWindowHandle::Gbm` 调 `present()` |
 | `src/display/window.rs` | `present()`/`set_autorepeat()`（`#[cfg(feature="drm")]`）+ drm 条件 import |
 | `src/event.rs` | config reload 时 `window.set_autorepeat` 热更新 |
@@ -117,7 +120,7 @@ glutin 0.32.x <── 不 patch（rwh 0.6 的 RawDisplayHandle::Gbm / RawWindowH
 ### 4.3 脚本
 | 脚本 | 用途 | 前提 |
 |---|---|---|
-| `scripts/check_fork_diff.sh` | 校验 winit fork 分叉面与白名单一致 | 网络（SSH）或 `--dir` |
+| `scripts/check_fork_diff.sh` | 校验 winit fork 分叉面 + alacritty DRM 改动清单（`--alacritty-upstream`）与白名单一致 | 网络（SSH）或 `--dir`；alacritty 检查需上游 checkout（workspace 根） |
 | `scripts/kvm_m4_test.sh` | KVM 冒烟 + 键盘端到端（virsh 注入） | kvm + virsh 域 `debian` |
 | `scripts/kms_e2e_test.sh` | 可选 e2e（vkms + llvmpipe + kms_egl_demo PPM） | 宿主内核有 vkms、纯 VT |
 
@@ -138,10 +141,11 @@ git merge upstream/master
 2. `alacritty/src/display/mod.rs` — swap_buffers 后的 present 调用
 3. `alacritty/src/display/window.rs` — present/set_autorepeat + drm import
 4. `alacritty/src/event.rs` — config reload 的 set_autorepeat
-5. `alacritty/src/config/ui_config.rs` — keyboard.repeat_* 字段
-6. `alacritty/Cargo.toml` + `Cargo.lock` — drm feature / patch
+5. `alacritty/src/clipboard.rs` — MemoryClipboardContext + drm 分支
+6. `alacritty/src/config/ui_config.rs` — keyboard.repeat_* 字段
+7. `alacritty/Cargo.toml` + `Cargo.lock` — drm feature / patch
 
-合并后**必须**过 §6 验收门。上游对渲染/swap/事件循环的大改（如换成新的 winit API）可能波及 `winit_drm`，见 5.2。
+合并后**必须**过 §6 验收门；并用 `scripts/check_fork_diff.sh --alacritty-upstream <上游 checkout>` 核对 §3.2 清单。上游对渲染/swap/事件循环的大改（如换成新的 winit API）可能波及 `winit_drm`，见 5.2。
 
 ### 5.2 winit 升级（重大，整体 rebase）
 

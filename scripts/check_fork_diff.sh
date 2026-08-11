@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# check_fork_diff.sh — 校验 winit_drm fork 与上游 winit 的分叉面
+# check_fork_diff.sh — 校验 winit_drm fork 与上游 winit 的分叉面 + alacritty 主项目 DRM 改动清单
 #
-# 目的：确保 fork 相对上游的差异严格落在"已知白名单"内，防止：
+# 目的：确保分叉相对上游的差异严格落在"已知白名单"内，防止：
 #   - 意外修改了非白名单文件（merge 误操作、手滑改动）
 #   - 上游升级后丢失了关键文件（src 下任何上游文件缺失都会报警）
 #   - 新增了未登记的文件/目录
 # 任何"意外差异"都会打印并返回非零退出码。
 #
 # 用法:
-#   scripts/check_fork_diff.sh                 # 用默认 SSH 地址拉取默认 tag 对比
+#   scripts/check_fork_diff.sh                 # 用默认 SSH 地址拉取默认 tag 对比 winit
 #   scripts/check_fork_diff.sh --tag v0.31.0   # 对比新版本 tag
-#   scripts/check_fork_diff.sh --dir /path/to/winit  # 对比本地已存在的上游 checkout
+#   scripts/check_fork_diff.sh --dir /path/to/winit  # 对比本地已存在的上游 winit checkout
 #   scripts/check_fork_diff.sh --repo git@github.com:rust-windowing/winit.git
+#   scripts/check_fork_diff.sh --alacritty-upstream /path/to/alacritty  # 额外核对 alacritty 主项目 DRM 改动清单
 #
 # 升级 winit 后：若白名单需要更新（新增/移除分叉文件），更新下方两个数组即可。
+# 上游 alacritty 合并后：运行 --alacritty-upstream 核对 §3.2 清单（新增 DRM 改动文件时同步下方 ALACRITTY_MODIFIED_WHITELIST 与 DRM_MAINTENANCE.md 第 3.2 节）。
 
 set -euo pipefail
 
@@ -26,6 +28,8 @@ UPSTREAM_REPO="git@github.com:rust-windowing/winit.git"
 UPSTREAM_DIR=""
 TAG="$DEFAULT_TAG"
 REPO="$UPSTREAM_REPO"
+# 上游 alacritty 源码目录（workspace 根）；提供时额外核对 alacritty 主项目 DRM 改动清单
+ALACRITTY_UPSTREAM=""
 
 # ---------- 白名单：相对 winit_drm 的路径 ----------
 
@@ -54,6 +58,20 @@ NEW_WHITELIST=(
     "src/platform_impl/linux/linux_kms"
 )
 
+# ---------- 白名单：alacritty 主项目 DRM 改动（相对仓库根） ----------
+
+# 相对上游 alacritty 被修改的文件（含原因见 DRM_MAINTENANCE.md 第 3.2 节）
+ALACRITTY_MODIFIED_WHITELIST=(
+    "alacritty/Cargo.toml"
+    "alacritty/src/main.rs"
+    "alacritty/src/clipboard.rs"
+    "alacritty/src/config/ui_config.rs"
+    "alacritty/src/display/mod.rs"
+    "alacritty/src/display/window.rs"
+    "alacritty/src/event.rs"
+)
+# 注：仓库根 Cargo.lock 随依赖变动，不设白名单（属 workspace 级，上游/依赖升级都会改）。
+
 # ---------- 参数解析 ----------
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -67,6 +85,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --repo)
             REPO="$2"
+            shift 2
+            ;;
+        --alacritty-upstream)
+            ALACRITTY_UPSTREAM="$2"
             shift 2
             ;;
         -h|--help)
@@ -110,6 +132,71 @@ parse_diff() {
                 echo "missing|${dir#/}/$name"
             fi
         done
+}
+
+# ---------- alacritty 主项目分叉面检查 ----------
+# 核对 alacritty/ 相对上游的改动严格落在 ALACRITTY_MODIFIED_WHITELIST 内。
+# 返回 0=一致, 1=有意外差异, 2=上游目录无效。
+check_alacritty() {
+    local upstream="$1"
+    if [[ ! -f "$upstream/alacritty/Cargo.toml" ]]; then
+        echo "ERROR: $upstream 不是有效的 alacritty 源码目录（缺少 alacritty/Cargo.toml）" >&2
+        return 2
+    fi
+
+    echo "=== alacritty 分叉面检查（上游: $upstream） ==="
+    local unexpected=()
+
+    while IFS='|' read -r kind rel; do
+        [[ -z "$rel" ]] && continue
+        rel="${rel#/}"
+        case "$kind" in
+            modified)
+                if printf '%s\n' "${ALACRITTY_MODIFIED_WHITELIST[@]}" | grep -qx "$rel"; then
+                    echo "  ✓ 白名单内修改: $rel"
+                else
+                    unexpected+=("modified: $rel")
+                fi
+                ;;
+            new)
+                unexpected+=("new (未登记): $rel")
+                ;;
+            missing)
+                unexpected+=("missing (上游文件缺失): $rel")
+                ;;
+        esac
+    done < <( ( diff -rq --exclude=.git "$upstream/alacritty" "$PROJ_DIR/alacritty" 2>/dev/null || true ) |
+        while IFS= read -r line; do
+            # 统一产出相对仓库根、带 alacritty/ 前缀的路径，与白名单一致
+            if [[ "$line" == Files\ * ]]; then
+                local b="${line##* and }"
+                b="${b%% differ}"
+                echo "modified|${b#"$PROJ_DIR"/}"
+            elif [[ "$line" == Only\ in\ "$PROJ_DIR/alacritty"* ]]; then
+                local rest="${line#Only in }"
+                local dir="${rest%%: *}"
+                local name="${rest##*: }"
+                dir="${dir#"$PROJ_DIR"/}"
+                echo "new|${dir}/$name"
+            elif [[ "$line" == Only\ in\ "$upstream/alacritty"* ]]; then
+                local rest="${line#Only in }"
+                local dir="${rest%%: *}"
+                local name="${rest##*: }"
+                dir="${dir#"$upstream"/}"
+                echo "missing|${dir}/$name"
+            fi
+        done )
+
+    if [[ ${#unexpected[@]} -eq 0 ]]; then
+        echo "  OK: alacritty/ 分叉面与白名单一致 ✓"
+        return 0
+    else
+        echo "  意外差异 (${#unexpected[@]} 项，不在 ALACRITTY_MODIFIED_WHITELIST):"
+        for u in "${unexpected[@]}"; do
+            echo "    ✗ $u"
+        done
+        return 1
+    fi
 }
 
 # ---------- 主流程 ----------
@@ -186,23 +273,45 @@ while IFS='|' read -r kind rel; do
     esac
 done < <(parse_diff "$UPSTREAM")
 
-# 3. 汇总
+# 3. 汇总（winit）
 echo ""
-echo "=== 结果 ==="
+echo "=== winit 结果 ==="
 echo "  白名单内已修改文件: $MODIFIED_OK"
 echo "  白名单内新增文件:   $NEW_OK"
 echo "  上游未 vendored 元文件: $META_NOT_VENDORED (有意排除，见 DRM_MAINTENANCE.md)"
 if [[ ${#UNEXPECTED[@]} -eq 0 ]]; then
-    echo "  OK: fork 分叉面与白名单一致 ✓"
-    exit 0
+    echo "  OK: winit fork 分叉面与白名单一致 ✓"
+    WINIT_OK=1
 else
     echo "  意外差异 (${#UNEXPECTED[@]} 项):"
     for u in "${UNEXPECTED[@]}"; do
         echo "    ✗ $u"
     done
+    WINIT_OK=0
+fi
+
+# 4. alacritty 分叉面检查（可选，需提供上游 alacritty 目录）
+echo ""
+ALACRITTY_OK=1
+if [[ -n "$ALACRITTY_UPSTREAM" ]]; then
+    if ! check_alacritty "$ALACRITTY_UPSTREAM"; then
+        ALACRITTY_OK=0
+    fi
+else
+    echo "=== alacritty 分叉面检查（跳过：未提供 --alacritty-upstream） ==="
+    echo "  提示: 传入上游 alacritty checkout 目录（workspace 根）可核对 DRM_MAINTENANCE.md §3.2 清单"
+fi
+
+# 5. 总体结论
+echo ""
+if [[ $WINIT_OK -eq 1 && $ALACRITTY_OK -eq 1 ]]; then
+    echo "总体: 分叉面全部与白名单一致 ✓"
+    exit 0
+else
+    echo "总体: 存在意外差异，见上方报告 ✗"
     echo ""
     echo "处理建议:"
-    echo "  - 若为有意改动: 更新本脚本顶部的 MODIFIED_WHITELIST / NEW_WHITELIST，并同步 DRM_MAINTENANCE.md 第 3 节"
+    echo "  - 若为有意改动: 更新本脚本顶部的 MODIFIED_WHITELIST / NEW_WHITELIST / ALACRITTY_MODIFIED_WHITELIST，并同步 DRM_MAINTENANCE.md 第 3 节"
     echo "  - 若为意外改动/合并残留: 对照上游修复，保持白名单不变"
     exit 1
 fi
