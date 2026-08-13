@@ -10,7 +10,9 @@ Vcs-Browser: https://github.com/alacritty/alacritty
 
 Package: alacrivt
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}
+# libegl1 is loaded at runtime via dlopen (khronos-egl dynamic), so
+# dpkg-shlibdeps cannot detect it from DT_NEEDED; declare it explicitly.
+Depends: ${shlibs:Depends}, ${misc:Depends}, libegl1
 Description: A fast, cross-platform, OpenGL terminal emulator for DRM/KMS
  A terminal emulator with a strong focus on simplicity and performance.
  .
