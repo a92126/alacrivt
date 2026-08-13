@@ -1,0 +1,6 @@
+alacrivt (0.18.0.dev) unstable; urgency=medium
+
+  * Initial release of the DRM/KMS build of alacritty.
+  * Binary renamed to alacrivt; behavior identical to upstream alacritty.
+
+ -- Anod Chow <i@anod.cc>  Thu, 13 Aug 2026 09:04:00 +0800

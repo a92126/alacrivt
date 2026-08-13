@@ -1,0 +1,11 @@
+# Build artifacts
+*.deb
+*.changes
+*.buildinfo
+files
+.substvars
+debhelper-build-stamp
+
+# debhelper scratch/install directories
+.debhelper/
+alacrivt/

@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --no-default-features --features drm
+
+override_dh_auto_install:
+	install -Dm755 target/release/alacritty debian/alacrivt/usr/bin/alacrivt
+
+override_dh_auto_clean:
+	cargo clean || true
+
+override_dh_auto_test:
+	@echo "Skipping tests (DRM backend requires hardware)"

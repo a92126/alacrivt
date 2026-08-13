@@ -1,0 +1,29 @@
+alacrivt Debian Packaging
+=========================
+
+This directory packages the DRM/KMS build of alacritty as `alacrivt`.
+
+Scope
+-----
+- Package / binary name: `alacrivt`
+- Version: matches upstream alacritty (e.g. 0.18.0-dev)
+- The Cargo crate stays `alacritty`; only the installed binary is renamed.
+- Runtime behavior, config layout (`~/.config/alacritty`), TERM and default
+  keybindings are identical to upstream alacritty. See the package
+  `Description` in `control` for the full statement.
+
+Building
+--------
+With debhelper and a Rust toolchain available, from the repository root:
+
+    dpkg-buildpackage -us -uc
+
+The resulting binary is built with `--no-default-features --features drm`
+and installed as `/usr/bin/alacrivt`.
+
+Notes
+-----
+- This branch (`build-deb`) exists only to carry the Debian packaging
+  files; upstream code is kept in sync from the `drm` branch.
+- The DRM feature is mutually exclusive with x11/wayland, which is why a
+  separate package is published instead of patching the upstream one.
