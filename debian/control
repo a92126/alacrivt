@@ -2,7 +2,7 @@ Source: alacrivt
 Section: x11
 Priority: optional
 Maintainer: Anod Chow <i@anod.cc>
-Build-Depends: debhelper (>= 13),pkg-config, libudev-dev, libseat-dev, libgbm-dev, libinput-dev, libxkbcommon-dev
+Build-Depends: debhelper (>= 13),pkg-config, libudev-dev, libseat-dev, libgbm-dev, libinput-dev, libxkbcommon-dev, libfontconfig-dev, libfreetype-dev
 Standards-Version: 4.6.2
 Homepage: https://alacritty.org
 Vcs-Git: https://github.com/alacritty/alacritty.git
