@@ -1,6 +1,10 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -35,3 +39,35 @@ jobs:
         run: rustup update && rustup target add x86_64-apple-darwin
       - name: Build
         run: cargo build --target=x86_64-apple-darwin
+  build-deb:
+    name: Build deb (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    container:
+      image: rust:slim
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y git devscripts debhelper build-essential zstd \
+            pkg-config libudev-dev libseat-dev libgbm-dev libinput-dev \
+            libxkbcommon-dev libfontconfig-dev libfreetype-dev
+      - uses: actions/checkout@v4
+      - name: Build deb
+        run: dpkg-buildpackage -us -uc -b -d
+      - name: Collect deb
+        run: |
+          mkdir -p build
+          mv ../alacrivt_*.deb build/
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: alacrivt-${{ matrix.arch }}
+          path: build/*.deb
