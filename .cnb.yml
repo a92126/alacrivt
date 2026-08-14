@@ -13,13 +13,13 @@ build-deb:
     push:
       - name: x64系统
         docker:
-            image: debian:latest
+            image: rust:slim
         runner:
             tags: cnb:arch:amd64
             cpus: 2
         stages:
             - name: 安装依赖
-              script: apt-get update && apt-get install -y devscripts debhelper build-essential zstd pkg-config
+              script: apt-get update && apt-get install -y devscripts debhelper build-essential zstd
             - name: 配置项目
               script: apt-get build-dep -y .
             - name: 执行构建
@@ -33,13 +33,13 @@ build-deb:
                   - "./build/*.deb"
       - name: arm64系统
         docker:
-            image: debian:latest
+            image: rust:slim
         runner:
             tags: cnb:arch:arm64:v8
             cpus: 2
         stages:
             - name: 安装依赖
-              script: apt-get update && apt-get install -y devscripts debhelper build-essential zstd pkg-config
+              script: apt-get update && apt-get install -y devscripts debhelper build-essential zstd
             - name: 配置项目
               script: apt-get build-dep -y .
             - name: 执行构建
